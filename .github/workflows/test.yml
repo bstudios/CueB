@@ -13,10 +13,22 @@ concurrency:
 jobs:
   device:
     name: Outstation protocol
-    runs-on: ubuntu-latest
+    # Pinned, as this release of Ubuntu packages MicroPython 1.22 - the version the outstations run, and the
+    # only one that can load firmware compiled by mpy-cross 1.22. Move both together.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Install MicroPython and its compiler
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q micropython
+          pip install mpy-cross==1.22.2
+          micropython -c "import sys; print(sys.implementation)"
+      # Runs the tests on desktop Python, and (test_on_micropython.py) the outstation code on MicroPython itself
       - run: python3 -m unittest discover -s device/tests -v
+        env:
+          # Fail, rather than skip, if MicroPython is somehow not there
+          REQUIRE_MICROPYTHON: "1"
   server:
     name: Server protocol
     runs-on: ubuntu-latest

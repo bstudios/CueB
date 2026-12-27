@@ -347,7 +347,7 @@ Run several on different ports (`--port 53002` and so on) for several outstation
 ### Tests
 
 - `npm test` in the `server` directory tests the server side of the protocol, including an end to end test against the simulated outstation (which needs `python3`).
-- `python3 -m unittest discover -s device/tests` tests the outstation side of the protocol.
+- `python3 -m unittest discover -s device/tests` tests the outstation side of the protocol and its firmware updates. If `micropython` is installed (`apt install micropython` on Ubuntu 24.04) it also runs that code, including the compiled firmware, on MicroPython itself - the desktop build, so it is still not a substitute for trying a real outstation. Those tests are skipped if it is not installed.
 
 Both run on every pull request (the "Tests" workflow).
 

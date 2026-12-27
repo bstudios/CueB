@@ -40,7 +40,7 @@ Libraries are in the libs folder. You can copy them to the Pico using Thonny
 
 ## Working on the firmware
 
-- `python3 -m unittest discover -s device/tests` runs the tests of the protocol and the updater on a computer.
+- `python3 -m unittest discover -s device/tests` runs the tests of the protocol and the updater on a computer. With `micropython` and `mpy-cross` installed it also runs them on MicroPython itself (`tests/test_on_micropython.py`).
 - `python3 device/simulator.py` runs the protocol on a computer as a pretend outstation, for trying the server.
 - `python3 device/build_firmware.py <folder> --compile` builds what a release contains (see the main Readme).
 - Copy changed `.py` files to a Pico with Thonny to try them. If the Pico was set up from a release it holds compiled `.mpy` files: delete the matching `.mpy` when copying a `.py`, or MicroPython's choice between the two may not be the one you expect.
