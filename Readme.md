@@ -147,7 +147,7 @@ The menu on each device in the Devices page has:
 Every button on the Operate page (Standby, Preset, Go and Reset for each device, and Standby, Clear and Go for the master channel) can be given a key or key combination on the Setup page, so that a keyboard or programmable keypad can be laid out for the DSM. The key is shown on its button.
 
 - A key does exactly what clicking its button does. Holding a key down does not repeat it.
-- Hotkeys work while the Operate page is open and is the window being typed into - they are not picked up while another program or browser tab is in front.
+- Hotkeys work while the Operate page is open and is the window being typed into - they are not picked up while another program or browser tab is in front. When that is the case, and any hotkeys are set, the Operate page shows a "Hotkeys are not working" warning until it is clicked on.
 - Keys are recorded by their position on the keyboard rather than the character they type, so they are unaffected by keyboard layout and caps lock, and the number pad is separate from the number row. F13 to F24 work, which are handy on a programmable keypad as nothing else uses them.
 - They are saved on the server (in the `hotkeys` table), so they are the same on every computer used to operate.
 

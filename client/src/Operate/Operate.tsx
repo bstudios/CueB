@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Grid, Stack, Avatar, Card, Text, Alert, Loader, Kbd } from "@mantine/core";
-import { IconAlertTriangle, IconCheck, IconDownload, IconPlugConnectedX, IconSendOff } from "@tabler/icons-react";
+import { Button, Grid, Stack, Avatar, Card, Text, Alert, Loader, Kbd, Affix, Paper, Group } from "@mantine/core";
+import { IconAlertTriangle, IconCheck, IconDownload, IconKeyboardOff, IconPlugConnectedX, IconSendOff } from "@tabler/icons-react";
 import { notifications } from "@mantine/notifications";
 import { trpc, useServerConnected } from "../trpc/TRPCProvider";
 import { Device, DevicesList } from "../../../server/src/db/controllers/devices";
@@ -8,7 +8,7 @@ import type { DeviceStatus, DeviceStatuses } from "../../../server/src/osc";
 import classes from "./Operate.module.css";
 import { Link } from "react-router-dom";
 import { firmwareUpdateAvailable } from "../Devices/Components/DeviceCard";
-import { HotkeysList, formatKey, isTyping, keyFor, keyFromEvent } from "../Hotkeys/hotkeys";
+import { HotkeysList, formatKey, isTyping, keyFor, keyFromEvent, usePageHasFocus } from "../Hotkeys/hotkeys";
 
 /**
  * Shows the hotkey for a button, if it has one, after the button's name
@@ -299,6 +299,7 @@ export const Operate = () => {
       console.error('[Hotkeys Subscription]', err);
     }
   });
+  const pageHasFocus = usePageHasFocus();
   const setState = useSetState();
   // The key handler is attached once, and reads whatever is current from here
   const latest = useRef({ hotkeys, connected, devicesInMasterChannel, mutate: setState.mutate });
@@ -349,6 +350,20 @@ export const Operate = () => {
     return <div>Setup your devices in the Devices tab</div>;
   return (
     <>
+      {/* Floats over the page rather than sitting in it, so that the buttons do not move as it comes and goes */}
+      {hotkeys.length > 0 && !pageHasFocus ? (
+        <Affix position={{ bottom: 70, left: 0, right: 0 }} style={{ display: "flex", justifyContent: "center", pointerEvents: "none" }}>
+          <Paper bg="orange" c="white" shadow="lg" radius="md" px="lg" py="sm" role="alert">
+            <Group gap="sm" wrap="nowrap">
+              <IconKeyboardOff />
+              <div>
+                <Text fw={700}>Hotkeys are not working</Text>
+                <Text size="sm">This page is not the one being typed into. Click on it to use the keyboard.</Text>
+              </div>
+            </Group>
+          </Paper>
+        </Affix>
+      ) : null}
       {!connected ? (
         <Alert color="red" variant="filled" title="Disconnected from server" icon={<IconPlugConnectedX />} mb="md">
           Cues cannot be sent, and what is shown below may be out of date. Trying to reconnect...

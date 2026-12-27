@@ -1,4 +1,28 @@
+import { useEffect, useState } from "react";
 import type { HotkeyAction, HotkeysList } from "../../../server/src/db/controllers/hotkeys";
+
+/**
+ * Whether this page is the one that key presses are going to. It is not when another program or browser tab is in front, or the address bar or developer tools are being typed into - and hotkeys cannot work then.
+ */
+export const usePageHasFocus = () => {
+  const [focused, setFocused] = useState(() => document.hasFocus());
+  useEffect(() => {
+    const onFocus = () => setFocused(true);
+    const onBlur = () => setFocused(false);
+    const onVisibilityChange = () => setFocused(document.visibilityState === "visible" && document.hasFocus());
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    // In case it changed between the first render and now
+    setFocused(document.hasFocus());
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, []);
+  return focused;
+};
 
 export type { HotkeyAction, HotkeysList };
 
