@@ -22,6 +22,13 @@ import {
   syncDevice,
 } from "./db/controllers/devices";
 import { DeviceStatuses, OSC, STATE_MAX, STATE_MIN } from "./osc";
+import {
+  DEVICE_HOTKEY_ACTIONS,
+  HotkeysList,
+  MASTER_HOTKEY_ACTIONS,
+  getHotkeys,
+  setHotkey,
+} from "./db/controllers/hotkeys";
 import { mimeTypes } from "./utils/mimeTypes";
 import { getFirmware, readFirmwareFile } from "./firmware";
 
@@ -95,6 +102,7 @@ const devicesRouter = router({
     .mutation(({ input }) => {
       deleteDevice(input.id);
       eventEmitter.emit("trpc.devices");
+      eventEmitter.emit("trpc.hotkeys");
       return {};
     }),
   requestSync: publicProcedure
@@ -169,8 +177,47 @@ const devicesRouter = router({
   }),
 });
 
+const hotkeysRouter = router({
+  sub: publicProcedure.subscription(() => {
+    return observable<{ hotkeys: HotkeysList }>((emit) => {
+      const broadcast = () => {
+        getHotkeys().then((hotkeys) => {
+          emit.next({ hotkeys });
+        });
+      };
+
+      // When client joins, send them the current hotkeys
+      broadcast();
+
+      eventEmitter.on("trpc.hotkeys", broadcast);
+      return () => {
+        eventEmitter.off("trpc.hotkeys", broadcast);
+      };
+    });
+  }),
+  set: publicProcedure
+    .input(
+      z.object({
+        action: z.enum([...DEVICE_HOTKEY_ACTIONS, ...MASTER_HOTKEY_ACTIONS]),
+        device: z.number().nullable(),
+        // For example "F5" or "Ctrl+Shift+KeyG". Null removes the key from the button
+        key: z
+          .string()
+          .regex(/^((Ctrl|Alt|Shift|Meta)\+)*[A-Za-z0-9]+$/)
+          .max(60)
+          .nullable(),
+      })
+    )
+    .mutation(async ({ input }) => {
+      await setHotkey(input);
+      eventEmitter.emit("trpc.hotkeys");
+      return {};
+    }),
+});
+
 // Merge routers together
 const appRouter = router({
+  hotkeys: hotkeysRouter,
   devices: devicesRouter,
   connectionStatus: connectionStatusRouter,
 });

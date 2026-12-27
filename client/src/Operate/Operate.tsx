@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Button, Grid, Stack, Avatar, Card, Text, Alert, Loader } from "@mantine/core";
+import { useEffect, useRef, useState } from "react";
+import { Button, Grid, Stack, Avatar, Card, Text, Alert, Loader, Kbd } from "@mantine/core";
 import { IconAlertTriangle, IconCheck, IconDownload, IconPlugConnectedX, IconSendOff } from "@tabler/icons-react";
 import { notifications } from "@mantine/notifications";
 import { trpc, useServerConnected } from "../trpc/TRPCProvider";
@@ -8,6 +8,17 @@ import type { DeviceStatus, DeviceStatuses } from "../../../server/src/osc";
 import classes from "./Operate.module.css";
 import { Link } from "react-router-dom";
 import { firmwareUpdateAvailable } from "../Devices/Components/DeviceCard";
+import { HotkeysList, formatKey, isTyping, keyFor, keyFromEvent } from "../Hotkeys/hotkeys";
+
+/**
+ * Shows the hotkey for a button, if it has one, after the button's name
+ */
+const KeyHint = (props: { hotkey: string | null }) =>
+  props.hotkey === null ? null : (
+    <Kbd size="xs" ml={8} style={{ textTransform: "none" }}>
+      {formatKey(props.hotkey)}
+    </Kbd>
+  );
 
 const STATE_NAMES: { [state: number]: string } = {
   1: "Reset",
@@ -34,7 +45,7 @@ const useSetState = () =>
 /**
  * The buttons never toggle: Standby always means standby, Go always means go and Reset always clears. A double press, or a press that lands just as the state changes, can therefore never cancel a cue.
  */
-const DeviceChannelDisplay = (props: { device: Device, status: DeviceStatus | undefined, locked: boolean, devicesInMasterChannel: number[], setDevicesInMasterChannel: React.Dispatch<React.SetStateAction<number[]>> }) => {
+const DeviceChannelDisplay = (props: { device: Device, status: DeviceStatus | undefined, locked: boolean, hotkeys: HotkeysList, devicesInMasterChannel: number[], setDevicesInMasterChannel: React.Dispatch<React.SetStateAction<number[]>> }) => {
   const setState = useSetState();
   if (!props.device || props.device === undefined || props.device.id === undefined) return null;
   const deviceId = props.device.id;
@@ -101,6 +112,7 @@ const DeviceChannelDisplay = (props: { device: Device, status: DeviceStatus | un
               onClick={() => send(2)}
             >
               Standby
+              <KeyHint hotkey={keyFor(props.hotkeys, "standby", deviceId)} />
             </Button>
             <Button
               rightSection={
@@ -129,6 +141,7 @@ const DeviceChannelDisplay = (props: { device: Device, status: DeviceStatus | un
               }}
             >
               Preset
+              <KeyHint hotkey={keyFor(props.hotkeys, "preset", deviceId)} />
             </Button>
             <Button
               size="xl"
@@ -146,6 +159,7 @@ const DeviceChannelDisplay = (props: { device: Device, status: DeviceStatus | un
               onClick={() => send(5)}
             >
               Go
+              <KeyHint hotkey={keyFor(props.hotkeys, "go", deviceId)} />
             </Button>
             <Button
               size="md"
@@ -160,6 +174,7 @@ const DeviceChannelDisplay = (props: { device: Device, status: DeviceStatus | un
               onClick={() => send(1)}
             >
               Reset
+              <KeyHint hotkey={keyFor(props.hotkeys, "reset", deviceId)} />
             </Button>
           </Stack>
         ) : null
@@ -168,7 +183,7 @@ const DeviceChannelDisplay = (props: { device: Device, status: DeviceStatus | un
   );
 };
 
-const MasterChannel = (props: { locked: boolean, devicesInMasterChannel: number[], setDevicesInMasterChannel: React.Dispatch<React.SetStateAction<number[]>> }) => {
+const MasterChannel = (props: { locked: boolean, hotkeys: HotkeysList, devicesInMasterChannel: number[], setDevicesInMasterChannel: React.Dispatch<React.SetStateAction<number[]>> }) => {
   const setState = useSetState();
   return (
     <Card>
@@ -198,6 +213,7 @@ const MasterChannel = (props: { locked: boolean, devicesInMasterChannel: number[
           }}
         >
           Standby
+          <KeyHint hotkey={keyFor(props.hotkeys, "masterStandby", null)} />
         </Button>
         <Button
           size="xl"
@@ -212,6 +228,7 @@ const MasterChannel = (props: { locked: boolean, devicesInMasterChannel: number[
           }}
         >
           Clear
+          <KeyHint hotkey={keyFor(props.hotkeys, "masterClear", null)} />
         </Button>
         <Button
           size="xl"
@@ -235,6 +252,7 @@ const MasterChannel = (props: { locked: boolean, devicesInMasterChannel: number[
           }}
         >
           Go
+          <KeyHint hotkey={keyFor(props.hotkeys, "masterGo", null)} />
         </Button>
       </Stack>
     </Card>
@@ -270,6 +288,61 @@ export const Operate = () => {
   });
   const serverFirmware = trpc.devices.firmware.useQuery().data?.version ?? null;
   const [updatePromptDismissed, setUpdatePromptDismissed] = useState(false);
+
+  // Hotkeys: each key does exactly what clicking its button does
+  const [hotkeys, setHotkeys] = useState<HotkeysList>([]);
+  trpc.hotkeys.sub.useSubscription(undefined, {
+    onData(data) {
+      setHotkeys(data.hotkeys);
+    },
+    onError(err) {
+      console.error('[Hotkeys Subscription]', err);
+    }
+  });
+  const setState = useSetState();
+  // The key handler is attached once, and reads whatever is current from here
+  const latest = useRef({ hotkeys, connected, devicesInMasterChannel, mutate: setState.mutate });
+  latest.current = { hotkeys, connected, devicesInMasterChannel, mutate: setState.mutate };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isTyping(event)) return;
+      const key = keyFromEvent(event);
+      if (key === null) return;
+      const { hotkeys, connected, devicesInMasterChannel, mutate } = latest.current;
+      const hotkey = hotkeys.find((entry) => entry.key === key);
+      if (!hotkey) return;
+      // The key is ours: stop the browser doing anything else with it (scrolling, reloading, pressing whichever button was last clicked)
+      event.preventDefault();
+      // A held key must not fire again and again, and nothing can be sent while disconnected
+      if (event.repeat || !connected) return;
+      const device = hotkey.device;
+      switch (hotkey.action) {
+        case "standby":
+          if (device !== null) mutate({ id: device, newState: 2 });
+          break;
+        case "go":
+          if (device !== null) mutate({ id: device, newState: 5 });
+          break;
+        case "reset":
+          if (device !== null) mutate({ id: device, newState: 1 });
+          break;
+        case "preset":
+          if (device !== null) setDevicesInMasterChannel((current) => (current.includes(device) ? current.filter((id) => id !== device) : [...current, device]));
+          break;
+        case "masterStandby":
+          devicesInMasterChannel.forEach((id) => mutate({ id, newState: 2 }));
+          break;
+        case "masterGo":
+          devicesInMasterChannel.forEach((id) => mutate({ id, newState: 5 }));
+          break;
+        case "masterClear":
+          setDevicesInMasterChannel([]);
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   if (devices === false) return <Loader size="xl" type="dots" />;
   const devicesToUpdate = devices.filter((device) => firmwareUpdateAvailable(deviceStatus[device.id], serverFirmware)).length;
   if (devices.length === 0)
@@ -288,14 +361,14 @@ export const Operate = () => {
       ) : null}
       <Grid justify="center" columns={12} gutter="sm">
         <Grid.Col span={{ base: 12, sm: 6, md: 4, lg: 3, xl: 2 }}>
-          <MasterChannel locked={!connected} devicesInMasterChannel={devicesInMasterChannel} setDevicesInMasterChannel={setDevicesInMasterChannel} />
+          <MasterChannel locked={!connected} hotkeys={hotkeys} devicesInMasterChannel={devicesInMasterChannel} setDevicesInMasterChannel={setDevicesInMasterChannel} />
         </Grid.Col>
         {devices
           .filter((device) => device.hidden === false)
           //.sort((a, b) => a.channel - b.channel)
           .map((device) => (
             <Grid.Col span={{ base: 12, sm: 6, md: 4, lg: 3, xl: 2 }} key={device.id}>
-              <DeviceChannelDisplay device={device} status={deviceStatus[device.id]} locked={!connected} devicesInMasterChannel={devicesInMasterChannel} setDevicesInMasterChannel={setDevicesInMasterChannel} />
+              <DeviceChannelDisplay device={device} hotkeys={hotkeys} status={deviceStatus[device.id]} locked={!connected} devicesInMasterChannel={devicesInMasterChannel} setDevicesInMasterChannel={setDevicesInMasterChannel} />
             </Grid.Col>
           ))}
       </Grid>

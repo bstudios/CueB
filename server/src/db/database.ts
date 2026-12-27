@@ -4,6 +4,7 @@ import BetterSQLite3DatabaseLib from "better-sqlite3";
 import path from "path";
 import * as devicesSchema from "./schema/devices";
 import * as channelsSchema from "./schema/channels";
+import * as hotkeysSchema from "./schema/hotkeys";
 import * as relations from "./schema/relations";
 
 export const createDatabase = (databaseAddress: string) => {
@@ -12,6 +13,7 @@ export const createDatabase = (databaseAddress: string) => {
     schema: {
       ...devicesSchema,
       ...channelsSchema,
+      ...hotkeysSchema,
       ...relations,
     },
   });

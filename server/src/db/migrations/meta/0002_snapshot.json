@@ -1,0 +1,185 @@
+{
+  "version": "5",
+  "dialect": "sqlite",
+  "id": "5dd66425-6c2a-4ddf-a2fd-2e503b2545de",
+  "prevId": "3e9a7f10-f5e4-42e3-8b65-cc92f4c348a5",
+  "tables": {
+    "channels": {
+      "name": "channels",
+      "columns": {
+        "channels.id": {
+          "name": "channels.id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "channels.number": {
+          "name": "channels.number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "channels.name": {
+          "name": "channels.name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {}
+    },
+    "devices": {
+      "name": "devices",
+      "columns": {
+        "devices.id": {
+          "name": "devices.id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "devices.uid": {
+          "name": "devices.uid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "devices.ip": {
+          "name": "devices.ip",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "devices.port": {
+          "name": "devices.port",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "devices.name": {
+          "name": "devices.name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "devices.location": {
+          "name": "devices.location",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "devices.hidden": {
+          "name": "devices.hidden",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "channels.id": {
+          "name": "channels.id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false,
+          "default": "NULL"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "devices_channels.id_channels_channels.id_fk": {
+          "name": "devices_channels.id_channels_channels.id_fk",
+          "tableFrom": "devices",
+          "tableTo": "channels",
+          "columnsFrom": [
+            "channels.id"
+          ],
+          "columnsTo": [
+            "channels.id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {}
+    },
+    "hotkeys": {
+      "name": "hotkeys",
+      "columns": {
+        "hotkeys.id": {
+          "name": "hotkeys.id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "hotkeys.key": {
+          "name": "hotkeys.key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "hotkeys.action": {
+          "name": "hotkeys.action",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "devices.id": {
+          "name": "devices.id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "hotkeys_hotkeys.key_unique": {
+          "name": "hotkeys_hotkeys.key_unique",
+          "columns": [
+            "hotkeys.key"
+          ],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {
+        "hotkeys_devices.id_devices_devices.id_fk": {
+          "name": "hotkeys_devices.id_devices_devices.id_fk",
+          "tableFrom": "hotkeys",
+          "tableTo": "devices",
+          "columnsFrom": [
+            "devices.id"
+          ],
+          "columnsTo": [
+            "devices.id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {}
+    }
+  },
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  }
+}

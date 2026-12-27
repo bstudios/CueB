@@ -3,6 +3,7 @@ import { Database } from "../database";
 import { devices } from "../schema/devices";
 import { DeviceIdentity, OSC } from "../../osc";
 import { z } from "zod";
+import { deleteHotkeysForDevice } from "./hotkeys";
 
 export const getDevices = async () => {
   return await Database.db.query.devices.findMany({
@@ -21,6 +22,7 @@ export const getDevice = async (id: number) => {
 export type Device = Awaited<ReturnType<typeof getDevice>>;
 
 export const deleteDevice = (id: number) => {
+  deleteHotkeysForDevice(id);
   Database.db.delete(devices).where(eq(devices.id, id)).execute();
   OSC.removeDevice(id);
 };

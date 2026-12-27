@@ -2,6 +2,7 @@ import { Box, Button, Group, Text, TextInput } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useLocalStorage } from "@mantine/hooks";
 import { useEffect } from "react";
+import { HotkeySettings } from "../Hotkeys/HotkeySettings";
 export const Setup = () => {
   const runningInElectron =
     navigator.userAgent.toLowerCase().indexOf(" electron/") > -1;
@@ -23,8 +24,15 @@ export const Setup = () => {
   useEffect(() => {
     form.setValues({ serverAddress: serverAddress });
   }, [serverAddress]);
-  if (runningInElectron) return <Text>Connect devices to {serverAddress}</Text>;
+  if (runningInElectron)
+    return (
+      <>
+        <Text>Connect devices to {serverAddress}</Text>
+        <HotkeySettings />
+      </>
+    );
   return (
+    <>
     <Box maw={340} mx="auto">
       <form
         onSubmit={form.onSubmit((values) => {
@@ -52,5 +60,7 @@ export const Setup = () => {
         </Group>
       </form>
     </Box>
+    <HotkeySettings />
+    </>
   );
 };
