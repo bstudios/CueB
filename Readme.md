@@ -44,16 +44,16 @@ Each individual outstation is responsible for managing its own state. Outstation
 | ---------------- | ------------------- | ----------------------------------------------------------------------- |
 | `/cueb/ping`     | Server → Outstation | `session`, `replyPort`                                                  |
 | `/cueb/set`      | Server → Outstation | `session`, `seq`, `state`, `replyPort`                                  |
-| `/cueb/ack`      | Server → Outstation | `bootId`, `version`                                                     |
+| `/cueb/ack`      | Server → Outstation | `session`, `bootId`, `version`                                          |
 | `/cueb/discover` | Server → Broadcast  | `replyPort`                                                             |
 | `/cueb/update`   | Server → Outstation | `httpPort`                                                              |
 | `/cueb/reboot`   | Server → Outstation | `session`                                                               |
 | `/cueb/status`   | Outstation → Server | `uid`, `bootId`, `version`, `state`, `session`, `seq`, `needAck`, `firmware` |
 
-- `session` is a random number the server picks each time it starts, and `seq` increases with every cue it sends. An outstation applies a `/cueb/set` only if the session is different to the last one it applied, or the `seq` is higher.
-- `session` and `seq` in `/cueb/status` are those of the last cue the outstation applied. This is how the server knows a cue has landed - it does not rely on the state, as that may already have moved on (a go that has timed out, for example).
+- `session` is a random number the server picks each time it starts, and `seq` increases with every cue it sends. An outstation applies a `/cueb/set` only if its `seq` is higher than the last one it applied from that session.
+- `session` and `seq` in `/cueb/status` are those of the server being replied to, and the last cue from it that the outstation applied. This is how the server knows a cue has landed - it does not rely on the state, as that may already have moved on (a go that has timed out, for example).
 - `bootId` is a random number the outstation picks each time it boots, and `version` increases every time its state changes.
-- `needAck` is 1 when the outstation has changed state by itself and has not yet been told that the server has seen it.
+- `needAck` is 1 when the outstation's state has changed and the server being told has not yet confirmed that it has seen it.
 - `uid` is the unique ID of the board and `firmware` is the firmware version, both as strings.
 
 ### Server changes outstation state (a cue)
@@ -83,7 +83,7 @@ sequenceDiagram
   Note right of Outstation: User presses button
   loop At 0, 30, 80, 200 and 500ms, until acknowledged
     Outstation->>Server: /cueb/status (needAck = 1)
-    Server->>Outstation: /cueb/ack (bootId, version)
+    Server->>Outstation: /cueb/ack (session, bootId, version)
   end
   Note right of Outstation: If still not acknowledged, the next ping picks it up
 ```
@@ -99,6 +99,14 @@ sequenceDiagram
   Server->>Outstation: /cueb/ping (session, replyPort)
   Outstation->>Server: /cueb/status
 ```
+
+### More than one server
+
+Several servers, on different computers, can use the same outstations at once - a second operating position, or a spare ready to take over. Each is added to the outstations in the usual way.
+
+An outstation keeps track of every server that has spoken to it in the last 5 seconds (up to 4), by its session number. All of them are told about every change straight away - a button press, the go light timing out, or a cue from one of the other servers - and each is told again until it acknowledges. A repeat of one server's cue is still recognised after a cue from another.
+
+The servers do not talk to each other, so their device lists and hotkeys are set up separately, and if two send different cues to the same outstation at the same moment the last to arrive wins. Only one copy of the server can run on any one computer.
 
 ### Finding outstations
 

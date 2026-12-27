@@ -196,7 +196,7 @@ describe("OutstationManager", () => {
     status({ state: 3, needAck: 1 });
     const acks = sent.filter((message) => message.address === "/cueb/ack");
     expect(acks).toHaveLength(1);
-    expect(acks[0].args).toEqual([77, 4]);
+    expect(acks[0].args).toEqual([manager.session, 77, 4]);
     expect(manager.getStatuses()[1].state).toBe(3);
   });
 

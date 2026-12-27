@@ -108,6 +108,48 @@ describe("server and outstation together", () => {
     });
   });
 
+  it("works with a second server using the same outstation", async () => {
+    const second = new OutstationManager();
+    await second.start(SERVER_PORT + 5);
+    try {
+      second.addDevice(1, "127.0.0.1", DEVICE_PORT);
+      const secondSees = (condition: (status: DeviceStatus) => boolean) =>
+        new Promise<number>((resolve, reject) => {
+          const started = Date.now();
+          const timer = setTimeout(() => reject(new Error("Second server never saw it")), 4000);
+          const check = () => {
+            const status = second.getStatuses()[1];
+            if (!status || !condition(status)) return;
+            clearTimeout(timer);
+            second.off("status", check);
+            resolve(Date.now() - started);
+          };
+          second.on("status", check);
+          check();
+        });
+      await secondSees((s) => s.state === 1);
+
+      // A cue from the first server is seen by the second straight away, not at its next ping
+      const sawStandby = secondSees((s) => s.state === 2);
+      manager.setState(1, 2);
+      expect(await sawStandby).toBeLessThan(200);
+      // Both hear the operator acknowledge
+      await Promise.all([waitFor((s) => s.state === 3), secondSees((s) => s.state === 3)]);
+
+      // A cue from the second server works too, and the first sees it straight away
+      const started = Date.now();
+      second.setState(1, 5);
+      await waitFor((s) => s.state === 5);
+      expect(Date.now() - started).toBeLessThan(200);
+      await secondSees((s) => s.state === 5 && s.pending === null);
+      await Promise.all([waitFor((s) => s.state === 1), secondSees((s) => s.state === 1)]);
+      expect(manager.getStatuses()[1].failed).toBeNull();
+      expect(second.getStatuses()[1].failed).toBeNull();
+    } finally {
+      second.stop();
+    }
+  });
+
   it("reports a cue to a missing outstation as failed", async () => {
     manager.addDevice(2, "127.0.0.1", DEVICE_PORT + 1);
     const failed = new Promise((resolve) =>

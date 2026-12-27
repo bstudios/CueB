@@ -14,6 +14,10 @@
  *    broadcast packet used to scan for outstations.
  *  - Outstations are recognised by their unique id, so they are followed if
  *    their IP address changes.
+ *  - More than one server (on different computers) can use the same
+ *    outstations. An outstation tracks each server separately by its session
+ *    number, tells every one of them about each change, and always reports
+ *    back to a server the sequence number of that server's own last cue.
  */
 import dgram from "dgram";
 import os from "os";
@@ -426,7 +430,7 @@ export class OutstationManager extends EventEmitter {
     device.bootId = boot;
     if (needAck) {
       // The outstation changed state by itself and wants to know that we have seen it
-      this.send(device, "/cueb/ack", [boot, version]);
+      this.send(device, "/cueb/ack", [this.session, boot, version]);
     }
     if (changed) this.emit("status");
   }

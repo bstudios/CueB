@@ -14,6 +14,8 @@ from protocol import Protocol, RETRY_SCHEDULE_MS, SERVER_TIMEOUT_MS
 SERVER = "10.0.0.1"
 PORT = 53100
 SESSION = 1234
+SERVER_B = "10.0.0.2"
+SESSION_B = 9876
 
 
 class Harness:
@@ -33,11 +35,15 @@ class Harness:
             self.now += 1
             self.proto.tick()
 
-    def ping(self, ip=SERVER):
-        return self.proto.on_message("/cueb/ping", (SESSION, PORT), ip)
+    def ping(self, ip=SERVER, session=SESSION):
+        return self.proto.on_message("/cueb/ping", (session, PORT), ip)
 
-    def set(self, seq, state, session=SESSION):
-        return self.proto.on_message("/cueb/set", (session, seq, state, PORT), SERVER)
+    def set(self, seq, state, session=SESSION, ip=SERVER):
+        return self.proto.on_message("/cueb/set", (session, seq, state, PORT), ip)
+
+    def statuses_to(self, ip):
+        keys = ("uid", "boot", "version", "state", "session", "seq", "needAck", "firmware")
+        return [dict(zip(keys, args)) for to, _port, address, args in self.sent if to == ip and address == "/cueb/status"]
 
     def last_status(self):
         ip, port, address, args = self.sent[-1]
@@ -118,7 +124,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(len(h.sent), 3)
         status = h.last_status()
         self.assertEqual(status["needAck"], 1)
-        h.proto.on_message("/cueb/ack", (status["boot"], status["version"]), SERVER)
+        h.proto.on_message("/cueb/ack", (SESSION, status["boot"], status["version"]), SERVER)
         h.advance(2000)
         self.assertEqual(len(h.sent), 3)
         self.assertFalse(h.proto.needs_ack())
@@ -138,8 +144,9 @@ class ProtocolTests(unittest.TestCase):
         h = Harness()
         h.ping()
         h.proto.local_change(3)
-        h.proto.on_message("/cueb/ack", (77, h.proto.version - 1), SERVER)
-        h.proto.on_message("/cueb/ack", (78, h.proto.version), SERVER)
+        h.proto.on_message("/cueb/ack", (SESSION, 77, h.proto.version - 1), SERVER)
+        h.proto.on_message("/cueb/ack", (SESSION, 78, h.proto.version), SERVER)
+        h.proto.on_message("/cueb/ack", (SESSION + 1, 77, h.proto.version), SERVER)
         self.assertTrue(h.proto.needs_ack())
 
     def test_stops_talking_to_a_server_that_has_gone_quiet(self):
@@ -156,7 +163,70 @@ class ProtocolTests(unittest.TestCase):
         h = Harness()
         self.assertTrue(h.proto.on_message("/cueb/discover", (4000,), "10.0.0.9"))
         self.assertEqual(h.last_status()["to"], ("10.0.0.9", 4000))
-        self.assertIsNone(h.proto.server)
+        self.assertEqual(h.proto.servers, {})
+
+    # More than one server at once
+    def test_every_server_is_told_about_a_button_press(self):
+        h = Harness()
+        h.ping(SERVER, SESSION)
+        h.ping(SERVER_B, SESSION_B)
+        h.sent.clear()
+        h.proto.local_change(3)
+        self.assertEqual(len(h.statuses_to(SERVER)), 1)
+        self.assertEqual(len(h.statuses_to(SERVER_B)), 1)
+        # Only one acknowledges: the other keeps being told, the first is left alone
+        status = h.statuses_to(SERVER)[0]
+        h.proto.on_message("/cueb/ack", (SESSION, status["boot"], status["version"]), SERVER)
+        h.advance(1000)
+        self.assertEqual(len(h.statuses_to(SERVER)), 1)
+        self.assertEqual(len(h.statuses_to(SERVER_B)), 1 + len(RETRY_SCHEDULE_MS))
+        self.assertTrue(h.proto.needs_ack())
+        h.proto.on_message("/cueb/ack", (SESSION_B, status["boot"], status["version"]), SERVER_B)
+        self.assertFalse(h.proto.needs_ack())
+
+    def test_other_servers_are_told_about_a_cue_straight_away(self):
+        h = Harness()
+        h.ping(SERVER, SESSION)
+        h.ping(SERVER_B, SESSION_B)
+        h.sent.clear()
+        h.set(1, 5, SESSION, SERVER)
+        to_a, to_b = h.statuses_to(SERVER), h.statuses_to(SERVER_B)
+        # The sender gets its confirmation, and needs to acknowledge nothing
+        self.assertEqual((to_a[0]["session"], to_a[0]["seq"], to_a[0]["state"], to_a[0]["needAck"]), (SESSION, 1, 5, 0))
+        self.assertEqual(len(to_a), 1)
+        # The other server is told the new state, against its own session
+        self.assertEqual((to_b[0]["session"], to_b[0]["seq"], to_b[0]["state"], to_b[0]["needAck"]), (SESSION_B, 0, 5, 1))
+
+    def test_repeat_from_one_server_is_ignored_after_a_cue_from_another(self):
+        h = Harness()
+        h.set(7, 5, SESSION, SERVER)
+        h.set(3, 1, SESSION_B, SERVER_B)
+        h.set(7, 5, SESSION, SERVER)  # a delayed copy of the first server's go
+        self.assertEqual(h.proto.state, 1)
+        self.assertEqual(h.applied, [5, 1])
+        # ... and each server still sees its own sequence number confirmed
+        self.assertEqual(h.statuses_to(SERVER)[-1]["seq"], 7)
+        self.assertEqual(h.statuses_to(SERVER_B)[-1]["seq"], 3)
+
+    def test_a_server_that_goes_quiet_is_dropped_but_the_other_is_kept(self):
+        h = Harness()
+        h.ping(SERVER, SESSION)
+        h.advance(3000)
+        h.ping(SERVER_B, SESSION_B)
+        h.advance(3000)
+        self.assertEqual(list(h.proto.servers), [SESSION_B])
+        self.assertTrue(h.proto.server_alive())
+        h.sent.clear()
+        h.proto.local_change(6)
+        self.assertEqual(len(h.statuses_to(SERVER)), 0)
+        self.assertEqual(len(h.statuses_to(SERVER_B)), 1)
+
+    def test_only_so_many_servers_are_remembered(self):
+        h = Harness()
+        for i in range(6):
+            h.ping("10.0.1.%d" % i, 100 + i)
+            h.advance(10)
+        self.assertEqual(sorted(h.proto.servers), [102, 103, 104, 105])
 
     def test_update_and_reboot_requests_are_passed_on(self):
         h = Harness()
