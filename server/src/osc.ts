@@ -1,200 +1,417 @@
-import { Client, Server, Message, ArgumentType } from "node-osc";
-import { eventEmitter } from "./server";
+/**
+ * All communication with the outstations (protocol version 2).
+ *
+ * The message reference is in the top level Readme. In short:
+ *  - Every command ("cue") carries (session, seq). The outstation applies each
+ *    one at most once and reports the last one it applied, which is how we
+ *    know a cue has landed.
+ *  - A cue is sent several times in its first few milliseconds, then on a
+ *    back-off, and is abandoned after CUE_EXPIRE_AFTER_MS. A cue is never
+ *    delivered late: if it could not be delivered promptly it is reported as
+ *    failed so that the operator can decide what to do.
+ *  - One ping a second per outstation keeps state in step and detects
+ *    outstations going offline. Everything is unicast apart from the single
+ *    broadcast packet used to scan for outstations.
+ *  - Outstations are recognised by their unique id, so they are followed if
+ *    their IP address changes.
+ */
+import dgram from "dgram";
+import os from "os";
+import { EventEmitter } from "events";
+import { decodeOsc, encodeOsc, OscArg } from "./oscCodec";
 
-const createOSCClient = (host: string, port: number) => new Client(host, port);
-const createOSCServer = (port: number) =>
-  new Server(port, "0.0.0.0" /* listen to all interfaces */, () =>
-    console.log("OSC Server is listening")
-  );
+/** How often an online outstation is pinged */
+export const PING_INTERVAL_MS = 1000;
+/** Random extra delay added to each ping, so outstations are not all pinged in the same instant */
+export const PING_JITTER_MS = 200;
+/** How often an offline outstation is pinged */
+export const OFFLINE_PING_INTERVAL_MS = 3000;
+/** An outstation is offline when nothing has been heard from it for this long */
+export const OFFLINE_AFTER_MS = 3500;
+/** When (ms after the first send) a cue that has not been confirmed is sent again */
+export const CUE_RESEND_AT_MS = [15, 40, 100, 200, 400, 800, 1600];
+/** When an unconfirmed cue is abandoned and reported as failed */
+export const CUE_EXPIRE_AFTER_MS = 2000;
+/** How long a failed cue is reported to clients for */
+export const FAILED_DISPLAY_MS = 6000;
+const TICK_MS = 100;
 
-export class OSC {
-  static listeningPorts: number[] = [];
-  static servers: {
-    [port: number]: ReturnType<typeof createOSCServer>;
-  } = {};
-  static devices: {
-    [deviceId: number]: ReturnType<typeof createOSCClient>;
-  } = {};
-  static ipsToDevices: {
-    [ip: string]: number;
-  } = {};
-  static deviceStatus: {
-    [deviceId: number]: number | false;
-  } = {};
-  static deviceResendStatus: {
-    [deviceId: number]: {
-      deviceNewStatus: number | false;
-      deviceSendStatusInterval: NodeJS.Timeout;
-    };
-  } = {};
-  static devicePingChecks: {
-    [deviceId: number]: {
-      lastPingReceivedTimestamp: number;
-      lastPingSentTimestamp: number;
-      sendInterval: NodeJS.Timeout;
-      checkInterval: NodeJS.Timeout;
-    };
-  } = {};
-  constructor(ports: number[]) {
-    OSC.listeningPorts = ports;
-    for (const port of ports) {
-      OSC.servers[port] = createOSCServer(port);
-      OSC.servers[port].on("message", (msg, rinfo) => {
-        if (
-          msg[0].startsWith("/cueb/outstationState") &&
-          msg.length === 3 &&
-          typeof msg[1] === "number"
-        ) {
-          const deviceId = OSC.ipsToDevices[rinfo.address];
-          if (deviceId) {
-            OSC.devicePingChecks[deviceId].lastPingReceivedTimestamp =
-              Date.now();
-            if (OSC.deviceStatus[deviceId] !== msg[1]) {
-              // Device status has changed! Updated
-              OSC.deviceStatus[deviceId] = msg[1];
-              if (
-                OSC.deviceResendStatus[deviceId]["deviceNewStatus"] == msg[1]
-              ) {
-                // Status has been set to what we wanted, and device replied to let us know, so we can stop pestering the device
-                OSC.deviceResendStatus[deviceId]["deviceNewStatus"] = false;
-              }
-              eventEmitter.emit("trpc.deviceStatus");
-            }
-            if (msg[0] === "/cueb/outstationState/confirmInSync") {
-              console.log("Returning status back to device", msg[1], deviceId);
-              OSC.messageDevice(
-                deviceId,
-                "/cueb/outstationState/confirmInSync",
-                OSC.deviceStatus[deviceId]
-              ); // Echo the state back to the device to confirm it was received
-            }
-          }
-        } else if (msg[0] === "/cueb/pong" && msg.length === 2) {
-          const deviceId = OSC.ipsToDevices[rinfo.address];
-          if (deviceId) {
-            OSC.devicePingChecks[deviceId].lastPingReceivedTimestamp =
-              Date.now();
-            console.log("Pong from device", deviceId);
-          }
-        } else {
-          console.log("Unknown message", msg, rinfo);
-        }
+export const STATE_MIN = 1;
+export const STATE_MAX = 7;
+
+export type DeviceStatus = {
+  /** The state the outstation last reported, or false if it is offline */
+  state: number | false;
+  /** The state of a cue that has been sent but not yet confirmed */
+  pending: number | null;
+  /** The state of a cue that could not be delivered */
+  failed: number | null;
+  firmware: string | null;
+};
+export type DeviceStatuses = { [deviceId: number]: DeviceStatus };
+export type DiscoveredDevice = {
+  ip: string;
+  port: number;
+  uid: string;
+  firmware: string | null;
+};
+export type DeviceIdentity = {
+  id: number;
+  ip: string;
+  port: number;
+  uid: string;
+};
+
+export interface Transport {
+  send(data: Buffer, port: number, ip: string): void;
+  close(): void;
+}
+
+type Cue = {
+  seq: number;
+  state: number;
+  startedAt: number;
+  /** How many of the resends in CUE_RESEND_AT_MS have been made */
+  resends: number;
+  timer?: NodeJS.Timeout;
+};
+
+type Device = {
+  id: number;
+  ip: string;
+  port: number;
+  uid: string | null;
+  state: number | false;
+  firmware: string | null;
+  lastHeard: number;
+  nextPingAt: number;
+  cue: Cue | null;
+  failed: number | null;
+  failedTimer?: NodeJS.Timeout;
+};
+
+/** The broadcast address of every network this computer is connected to */
+export const getBroadcastAddresses = () => {
+  const addresses = new Set<string>();
+  for (const iface of Object.values(os.networkInterfaces())) {
+    for (const address of iface ?? []) {
+      if (address.family !== "IPv4" || address.internal) continue;
+      const ip = address.address.split(".").map(Number);
+      const mask = address.netmask.split(".").map(Number);
+      addresses.add(ip.map((octet, i) => (octet | ~mask[i]) & 0xff).join("."));
+    }
+  }
+  return [...addresses];
+};
+
+/**
+ * Events:
+ *  - "status": the result of getStatuses() has changed
+ *  - "identity" (DeviceIdentity): an outstation's unique id has been learnt, or its address has changed
+ *  - "cueFailed" (deviceId, state): a cue was abandoned without being confirmed
+ */
+export class OutstationManager extends EventEmitter {
+  /** Identifies this run of the server, so outstations do not mistake our first cue for an old one */
+  readonly session = 1 + Math.floor(Math.random() * 0x3ffffffe);
+  private seq = 0;
+  private port = 0;
+  private transport: Transport | null = null;
+  private devices = new Map<number, Device>();
+  private tickTimer: NodeJS.Timeout | null = null;
+  private discovered: Map<string, DiscoveredDevice> | null = null;
+
+  /** Open the UDP port. Rejects if the port cannot be used. */
+  start(port: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const socket = dgram.createSocket({ type: "udp4" });
+      socket.once("error", reject);
+      socket.on("message", (data, rinfo) => this.receive(data, rinfo));
+      socket.bind(port, () => {
+        socket.off("error", reject);
+        socket.on("error", (err) => console.error("OSC socket error", err));
+        socket.setBroadcast(true);
+        this.attach(
+          {
+            send: (data, toPort, ip) =>
+              socket.send(data, toPort, ip, (err) => {
+                // Usually an unreachable address - the device simply shows as offline
+                if (err) console.error(`OSC send to ${ip} failed`, err.message);
+              }),
+            close: () => socket.close(),
+          },
+          port
+        );
+        console.log("OSC is listening on port", port);
+        resolve();
       });
-    }
+    });
   }
-  static destroy() {
-    for (const port in OSC.servers) {
-      OSC.servers[port].close();
-    }
-    for (const deviceId in OSC.devices) {
-      OSC.devices[deviceId].close();
-    }
+
+  /** Use the given transport - start() calls this, tests call it directly */
+  attach(transport: Transport, port: number) {
+    this.transport = transport;
+    this.port = port;
+    if (this.tickTimer === null)
+      this.tickTimer = setInterval(() => this.tick(), TICK_MS);
   }
-  static createClient(deviceId: number, ip: string, port: number) {
-    OSC.ipsToDevices[ip] = deviceId;
-    OSC.deviceStatus[deviceId] = false;
-    OSC.devices[deviceId] = createOSCClient(ip, port);
-    OSC.deviceResendStatus[deviceId] = {
-      deviceNewStatus: false,
-      deviceSendStatusInterval: setInterval(() => {
-        // Resend the device its status if it has not sent it back
-        if (
-          OSC.deviceResendStatus[deviceId]["deviceNewStatus"] !==
-            OSC.deviceStatus[deviceId] &&
-          OSC.deviceStatus[deviceId] !== false &&
-          OSC.deviceResendStatus[deviceId]["deviceNewStatus"] !== false
-        ) {
-          console.log(
-            "Resending status to device",
-            OSC.deviceStatus[deviceId],
-            OSC.deviceResendStatus[deviceId]["deviceNewStatus"]
-          );
-          OSC.messageDevice(
-            deviceId,
-            "/cueb/outstationState",
-            OSC.deviceResendStatus[deviceId]["deviceNewStatus"]
-          );
-        }
-      }, 200),
-    };
-    OSC.devicePingChecks[deviceId] = {
-      sendInterval: setInterval(() => {
-        // Devices timeout after 5000ms of no pings received from a server
-        if (
-          Date.now() - OSC.devicePingChecks[deviceId].lastPingSentTimestamp >=
-            3000 ||
-          Date.now() -
-            OSC.devicePingChecks[deviceId].lastPingReceivedTimestamp >=
-            3000
-        ) {
-          // We haven't either sent the device a message or heard from it for a while - we should ping it. That said, if we haven't heard from it for a long time then we should reduce the frequency of pings to save network bandwidth
-          if (
-            Date.now() -
-              OSC.devicePingChecks[deviceId].lastPingReceivedTimestamp <=
-              10000 ||
-            Date.now() - OSC.devicePingChecks[deviceId].lastPingSentTimestamp >=
-              2000
-          ) {
-            OSC.messageDevice(deviceId, "/cueb/ping");
-            console.log("Pinging device", deviceId);
-          }
-        }
-      }, 200),
-      checkInterval: setInterval(() => {
-        // We should mark a device as timed out if we haven't heard from it for 5 seconds
-        if (
-          Date.now() -
-            OSC.devicePingChecks[deviceId].lastPingReceivedTimestamp >
-          5000
-        ) {
-          if (OSC.deviceStatus[deviceId] !== false) {
-            console.log("Device timed out", deviceId);
-            OSC.deviceStatus[deviceId] = false;
-            eventEmitter.emit("trpc.deviceStatus");
-          }
-        }
-        if (
-          Date.now() -
-            OSC.devicePingChecks[deviceId].lastPingReceivedTimestamp <=
-            5000 &&
-          OSC.deviceStatus[deviceId] === false
-        ) {
-          // If we're not sure what a device's state is (it probably just joined the network) then we should ask it - it'll reply with it, but only if its actually connected
-          console.log("Asking device for status", deviceId);
-          OSC.messageDevice(deviceId, "/cueb/outstationState");
-        }
-      }, 200),
-      lastPingReceivedTimestamp: 0,
-      lastPingSentTimestamp: 0,
-    };
+
+  stop() {
+    if (this.tickTimer !== null) clearInterval(this.tickTimer);
+    this.tickTimer = null;
+    for (const id of [...this.devices.keys()]) this.removeDevice(id);
+    this.transport?.close();
+    this.transport = null;
   }
-  static deleteClient(deviceId: number) {
-    clearInterval(OSC.devicePingChecks[deviceId].sendInterval);
-    clearInterval(OSC.devicePingChecks[deviceId].checkInterval);
-    delete OSC.devicePingChecks[deviceId];
-    OSC.devices[deviceId].close();
-    delete OSC.devices[deviceId];
-    delete OSC.deviceStatus[deviceId];
-    for (const key in OSC.ipsToDevices) {
-      if (OSC.ipsToDevices[key] === deviceId) {
-        delete OSC.ipsToDevices[key];
+
+  addDevice(id: number, ip: string, port: number, uid: string | null = null) {
+    this.removeDevice(id);
+    this.devices.set(id, {
+      id,
+      ip,
+      port,
+      uid,
+      state: false,
+      firmware: null,
+      lastHeard: 0,
+      nextPingAt: 0,
+      cue: null,
+      failed: null,
+    });
+    this.tick();
+    this.emit("status");
+  }
+
+  removeDevice(id: number) {
+    const device = this.devices.get(id);
+    if (!device) return;
+    this.clearCue(device);
+    clearTimeout(device.failedTimer);
+    this.devices.delete(id);
+    this.emit("status");
+  }
+
+  getStatuses(): DeviceStatuses {
+    const statuses: DeviceStatuses = {};
+    for (const device of this.devices.values()) {
+      statuses[device.id] = {
+        state: device.state,
+        pending: device.cue?.state ?? null,
+        failed: device.failed,
+        firmware: device.firmware,
+      };
+    }
+    return statuses;
+  }
+
+  /**
+   * Send a cue to an outstation. Returns straight away - progress is reported
+   * through the "status" event (pending, then either the new state or failed).
+   */
+  setState(id: number, state: number) {
+    const device = this.devices.get(id);
+    if (!device) throw new Error("Device does not exist");
+    if (!Number.isInteger(state) || state < STATE_MIN || state > STATE_MAX)
+      throw new Error("Invalid state");
+    // The same cue is already on its way
+    if (device.cue?.state === state) return;
+
+    const alreadyThere =
+      // Asking for standby when it is already showing must not un-acknowledge it
+      (state === 2 && (device.state === 2 || device.state === 3)) ||
+      // Go is the exception: sending it again re-fires it (restarting the auto off timer)
+      (state === device.state && state !== 5);
+
+    this.clearCue(device);
+    clearTimeout(device.failedTimer);
+    device.failed = null;
+    if (!alreadyThere) {
+      this.seq += 1;
+      const cue: Cue = {
+        seq: this.seq,
+        state,
+        startedAt: Date.now(),
+        resends: 0,
+      };
+      device.cue = cue;
+      this.sendCue(device, cue);
+      this.scheduleCue(device, cue);
+    }
+    this.emit("status");
+  }
+
+  /**
+   * Ask every outstation on the local networks to identify itself, and return
+   * the ones that are not already in the project.
+   */
+  discover(waitMs = 1500): Promise<DiscoveredDevice[]> {
+    if (this.discovered === null) {
+      this.discovered = new Map();
+      const message = encodeOsc("/cueb/discover", [this.port]);
+      for (const address of getBroadcastAddresses()) {
+        this.transport?.send(message, this.defaultDevicePort, address);
+      }
+    }
+    const discovered = this.discovered;
+    return new Promise((resolve) =>
+      setTimeout(() => {
+        if (this.discovered === discovered) this.discovered = null;
+        resolve([...discovered.values()]);
+      }, waitMs)
+    );
+  }
+  /** The port outstations listen on unless they have been configured otherwise */
+  defaultDevicePort = 53001;
+
+  /** A packet has arrived */
+  receive(data: Buffer, rinfo: { address: string; port: number }) {
+    const message = decodeOsc(data);
+    if (message === null || message.address !== "/cueb/status") return;
+    const [uid, boot, version, state, session, seq, needAck, firmware] =
+      message.args;
+    if (
+      typeof uid !== "string" ||
+      typeof boot !== "number" ||
+      typeof version !== "number" ||
+      typeof state !== "number" ||
+      typeof session !== "number" ||
+      typeof seq !== "number" ||
+      typeof needAck !== "number"
+    )
+      return;
+    const fw = typeof firmware === "string" ? firmware : null;
+
+    const device = this.findDevice(uid, rinfo);
+    if (!device) {
+      this.discovered?.set(uid, {
+        ip: rinfo.address,
+        port: rinfo.port,
+        uid,
+        firmware: fw,
+      });
+      return;
+    }
+
+    if (
+      device.uid !== uid ||
+      device.ip !== rinfo.address ||
+      device.port !== rinfo.port
+    ) {
+      // First contact, or the outstation has moved to a new address - remember it
+      device.uid = uid;
+      device.ip = rinfo.address;
+      device.port = rinfo.port;
+      this.emit("identity", {
+        id: device.id,
+        ip: device.ip,
+        port: device.port,
+        uid,
+      } as DeviceIdentity);
+    }
+
+    let changed = device.state !== state || device.firmware !== fw;
+    device.lastHeard = Date.now();
+    if (device.state === false) {
+      // Back online - return to the normal ping rate straight away
+      device.nextPingAt = device.lastHeard + PING_INTERVAL_MS;
+    }
+    device.state = state;
+    device.firmware = fw;
+    if (
+      device.cue !== null &&
+      session === this.session &&
+      seq >= device.cue.seq
+    ) {
+      // The outstation has applied our cue (or one sent after it)
+      this.clearCue(device);
+      changed = true;
+    }
+    if (needAck) {
+      // The outstation changed state by itself and wants to know that we have seen it
+      this.send(device, "/cueb/ack", [boot, version]);
+    }
+    if (changed) this.emit("status");
+  }
+
+  private findDevice(uid: string, rinfo: { address: string; port: number }) {
+    let byAddress: Device | undefined;
+    for (const device of this.devices.values()) {
+      if (device.uid === uid) return device;
+      if (
+        device.uid === null &&
+        device.ip === rinfo.address &&
+        device.port === rinfo.port
+      )
+        byAddress = device;
+    }
+    return byAddress;
+  }
+
+  private tick() {
+    if (this.transport === null) return;
+    const now = Date.now();
+    for (const device of this.devices.values()) {
+      if (device.state !== false && now - device.lastHeard > OFFLINE_AFTER_MS) {
+        console.log("Device timed out", device.id);
+        device.state = false;
+        this.emit("status");
+      }
+      if (now >= device.nextPingAt) {
+        device.nextPingAt =
+          now +
+          (device.state === false ? OFFLINE_PING_INTERVAL_MS : PING_INTERVAL_MS) +
+          Math.random() * PING_JITTER_MS;
+        this.send(device, "/cueb/ping", [this.session, this.port]);
       }
     }
   }
-  static setStatus(deviceId: number, status: number) {
-    if (status !== OSC.deviceStatus[deviceId]) {
-      console.log("Setting status", deviceId, status);
-      OSC.deviceResendStatus[deviceId]["deviceNewStatus"] = status;
-      OSC.messageDevice(deviceId, "/cueb/outstationState", status);
+
+  private sendCue(device: Device, cue: Cue) {
+    this.send(device, "/cueb/set", [
+      this.session,
+      cue.seq,
+      cue.state,
+      this.port,
+    ]);
+  }
+
+  private scheduleCue(device: Device, cue: Cue) {
+    const expired = cue.resends >= CUE_RESEND_AT_MS.length;
+    const dueAt =
+      cue.startedAt +
+      (expired ? CUE_EXPIRE_AFTER_MS : CUE_RESEND_AT_MS[cue.resends]);
+    cue.timer = setTimeout(() => {
+      if (device.cue !== cue) return;
+      if (expired) {
+        console.log("Cue was not confirmed", device.id, cue.state);
+        device.cue = null;
+        device.failed = cue.state;
+        device.failedTimer = setTimeout(() => {
+          device.failed = null;
+          this.emit("status");
+        }, FAILED_DISPLAY_MS);
+        this.emit("status");
+        this.emit("cueFailed", device.id, cue.state);
+        return;
+      }
+      cue.resends += 1;
+      this.sendCue(device, cue);
+      this.scheduleCue(device, cue);
+    }, Math.max(0, dueAt - Date.now()));
+  }
+
+  private clearCue(device: Device) {
+    if (device.cue === null) return;
+    clearTimeout(device.cue.timer);
+    device.cue = null;
+  }
+
+  private send(device: Device, address: string, args: OscArg[]) {
+    try {
+      this.transport?.send(encodeOsc(address, args), device.port, device.ip);
+    } catch (err) {
+      console.error("Could not send to device", device.id, err);
     }
   }
-  static messageDevice(
-    deviceId: number,
-    message: string,
-    ...args: ArgumentType[]
-  ) {
-    const msg = new Message(message, ...args);
-    OSC.devices[deviceId].send(msg);
-    OSC.devicePingChecks[deviceId].lastPingSentTimestamp = Date.now();
-  }
 }
+
+export const OSC = new OutstationManager();

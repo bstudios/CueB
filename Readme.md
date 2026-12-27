@@ -10,13 +10,22 @@ The code is split into three parts:
 
 ## Communication with Outstations
 
-Communication between the server and the outstations is over OSC. Only one server can exist within a given subnet, as the outstations rely on keeping track of what they think the server's state is.
+Communication between the server and the outstations is OSC over UDP. This is version 2 of the protocol (firmware 8.1.0 onwards) - **the server and the outstation firmware must be updated together**, as it is not compatible with earlier firmware.
+
+The principles are:
+
+- **A cue is applied at most once, and never late.** Every command carries a sequence number, so repeats and stragglers are recognised and ignored. A cue that cannot be delivered within 2 seconds is abandoned and reported to the operator as failed, rather than turning up later.
+- **A cue is sent more than once up front.** Rather than waiting to find out that a packet was lost, an unconfirmed cue is repeated 15ms and 40ms after it was first sent, and then on a back-off.
+- **Nothing is broadcast**, apart from the single packet the server sends to scan for outstations. An outstation only ever talks to the server that last spoke to it, so with no server running it is silent.
+- **Outstations are recognised by their unique ID**, not their IP address, so they are followed if DHCP gives them a new address.
+
+The server listens on UDP port 53100, and tells the outstations to reply to that port in every message it sends. Outstations listen on port 53001 unless configured otherwise. All numbers are sent as 32 bit integers.
+
+The outstation side is in `device/protocol.py` and the server side is in `server/src/osc.ts`.
 
 ### Outstation States
 
-Each individual outstation is responsible for managing its own state, and the server communicates with each outstations to confirm its state.
-
-There are two ways of changing the state of a outstation. Outstations always boot with a state of 1.
+Each individual outstation is responsible for managing its own state. Outstations boot in state 0 and move to state 1 once they are running.
 
 | State Number | State Name             | Red Button LED 🔴 | Green Button LED 🟢 | Remarks                                       |
 | ------------ | ---------------------- | ----------------- | ------------------- | --------------------------------------------- |
@@ -29,28 +38,23 @@ There are two ways of changing the state of a outstation. Outstations always boo
 | 6            | Panic/Vegas            | 🔴                | 🟢                  | User trying to get attention of DSM           |
 | 7            | Identify/Flash         | ⚡                | ⚡                  | To identify an outstation                     |
 
-### Outstation changes own state
+### Messages
 
-If a user presses a button on a outstation, this will change its state. The outstation will then broadcast its new state to the server, which will confirm it.
+| Address          | Direction           | Arguments                                                               |
+| ---------------- | ------------------- | ----------------------------------------------------------------------- |
+| `/cueb/ping`     | Server → Outstation | `session`, `replyPort`                                                  |
+| `/cueb/set`      | Server → Outstation | `session`, `seq`, `state`, `replyPort`                                  |
+| `/cueb/ack`      | Server → Outstation | `bootId`, `version`                                                     |
+| `/cueb/discover` | Server → Broadcast  | `replyPort`                                                             |
+| `/cueb/status`   | Outstation → Server | `uid`, `bootId`, `version`, `state`, `session`, `seq`, `needAck`, `firmware` |
 
-```mermaid
-sequenceDiagram
-  participant Outstation
-  participant Server
-  Note right of Outstation: User presses button
-  Outstation->>Server: /cueb/outstationState
-  Note left of Server: Two arguments: state and outstation unique ID
-  loop Until acknowledged
-    Outstation->>Server: /cueb/outstationState/confirmInSync
-    Note left of Server: Two arguments: state and outstation unique ID
-  end
-  Server->>Outstation: /cueb/outstationState/confirmInSync
-  Note right of Outstation: One argument: state.
-```
+- `session` is a random number the server picks each time it starts, and `seq` increases with every cue it sends. An outstation applies a `/cueb/set` only if the session is different to the last one it applied, or the `seq` is higher.
+- `session` and `seq` in `/cueb/status` are those of the last cue the outstation applied. This is how the server knows a cue has landed - it does not rely on the state, as that may already have moved on (a go that has timed out, for example).
+- `bootId` is a random number the outstation picks each time it boots, and `version` increases every time its state changes.
+- `needAck` is 1 when the outstation has changed state by itself and has not yet been told that the server has seen it.
+- `uid` is the unique ID of the board and `firmware` is the firmware version, both as strings.
 
-### Server changes outstation state
-
-The server can send a message to change a outstation's state. The outstation will confirm that it has received the new state.
+### Server changes outstation state (a cue)
 
 ```mermaid
 sequenceDiagram
@@ -58,43 +62,49 @@ sequenceDiagram
   participant Server
   participant Outstation
   Client->>Server: User presses button
-  Server->>Outstation: /cueb/outstationState
-  Note right of Outstation: On argument: state
-  Outstation->>Server: /cueb/outstationState
-  Note left of Server: Two arguments: state and outstation unique ID
-```
-
-### Ping/Pong messages
-
-The server can send a ping message to the outstation, which will reply with a pong message. This is used to check if the outstation is still connected to the network.
-
-```mermaid
-sequenceDiagram
-  participant Server
-  participant Outstation
-  Server->>Outstation: /cueb/ping
-  Note right of Outstation: No arguments
-  Outstation->>Server: /cueb/pong
-  Note left of Server: One argument: outstation unique ID
-```
-
-### Determining the state of a outstation
-
-The server can, at any time, ask a outstation to transmit its state.
-
-```mermaid
-sequenceDiagram
-  participant Server
-  participant Outstation
-  Server->>Outstation: /cueb/outstationState
-  Note right of Outstation: No arguments
-  loop Until acknowledged
-    Outstation->>Server: /cueb/outstationState/confirmInSync
-    Note left of Server: Two arguments: state and outstation unique ID
+  loop At 0, 15, 40, 100, 200, 400, 800 and 1600ms, until confirmed
+    Server->>Outstation: /cueb/set (session, seq, state)
+    Note right of Outstation: Applied the first time only
+    Outstation->>Server: /cueb/status (carrying session, seq)
   end
-  Server->>Outstation: /cueb/outstationState/confirmInSync
-  Note right of Outstation: One argument: state.
+  Note left of Server: Not confirmed after 2 seconds: cue abandoned and shown as failed
 ```
+
+### Outstation changes own state
+
+If a user presses a button on an outstation (or the go light times out), it tells the server straight away and repeats it until the server acknowledges.
+
+```mermaid
+sequenceDiagram
+  participant Outstation
+  participant Server
+  Note right of Outstation: User presses button
+  loop At 0, 30, 80, 200 and 500ms, until acknowledged
+    Outstation->>Server: /cueb/status (needAck = 1)
+    Server->>Outstation: /cueb/ack (bootId, version)
+  end
+  Note right of Outstation: If still not acknowledged, the next ping picks it up
+```
+
+### Keeping in step
+
+The server pings each outstation about once a second (every 3 seconds if it is offline), and the outstation always answers with its full status. This one exchange detects outstations going offline (nothing heard for 3.5 seconds), repairs any state that has got out of step, and tells the outstation that a server is there.
+
+```mermaid
+sequenceDiagram
+  participant Server
+  participant Outstation
+  Server->>Outstation: /cueb/ping (session, replyPort)
+  Outstation->>Server: /cueb/status
+```
+
+### Finding outstations
+
+"Scan Network" sends one `/cueb/discover` to the broadcast address of each network the server is connected to (on port 53001). Every outstation that hears it replies directly to the server with its `/cueb/status`.
+
+### Trying it without hardware
+
+`python3 device/simulator.py` runs the real outstation protocol code on a computer - add it to the server as a device with the IP address of that computer. See the top of the file for options.
 
 ### Outstation status lights
 
@@ -103,7 +113,7 @@ sequenceDiagram
 | On        | 🔴    | Connected to network, and has IP                    |
 | On        | 🟡    | Received message from server in last 5 seconds      |
 | Flashing  | 🔴    | Disconnected from network                           |
-| Flashing  | 🟡    | No messages received from server in last 10 seconds |
+| Flashing  | 🟡    | No messages received from server in last 5 seconds  |
 | Off       | 🔴    | No network                                          |
 | Off       | 🟡    | No messages received from server in last 10 minutes |
 
@@ -115,6 +125,11 @@ The server code is in the `server` directory, and the client code is in the `cli
 
 The key file in the server code is `osc.ts` which handles all the OSC communication with the outstations.
 
+### Tests
+
+- `npm test` in the `server` directory tests the server side of the protocol, including an end to end test against the simulated outstation (which needs `python3`).
+- `python3 -m unittest discover -s device/tests` tests the outstation side of the protocol.
+
 ### Package Dependencies
 
 #### Server Packages
@@ -125,7 +140,6 @@ The key file in the server code is `osc.ts` which handles all the OSC communicat
 - `vite` - Build tool and development server
 
 ##### Communication
-- `node-osc` (v9.1.0) - OSC protocol implementation
 - `ws` (v8.16.0) - WebSocket client/server
 - `cors` (v2.8.5) - Cross-origin resource sharing middleware
 - `portfinder` (v1.0.32) - Port allocation utility
@@ -141,7 +155,6 @@ The key file in the server code is `osc.ts` which handles all the OSC communicat
 
 ##### Networking
 - `ip` (v2.0.1) - IP address utilities
-- `netmask` (v2.0.2) - Network mask parsing
 
 #### Client Packages
 

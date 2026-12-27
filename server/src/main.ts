@@ -1,9 +1,9 @@
-import { app, BrowserWindow, ipcMain, Menu } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu } from "electron";
 import path from "path";
-import { server } from "./server";
+import { eventEmitter, server } from "./server";
 import { Database } from "./db/database";
 import { OSC } from "./osc";
-import { getDevices } from "./db/controllers/devices";
+import { getDevices, saveDeviceIdentity } from "./db/controllers/devices";
 import { getAvailablePort } from "./utils/findAvailablePort";
 import { ServerAccessData } from "./utils/ServerAccessData";
 import ip from "ip";
@@ -12,6 +12,74 @@ import ip from "ip";
 if (require("electron-squirrel-startup")) {
   app.quit();
 }
+
+// The port outstations are told to reply to. It is fixed so that it is always the same from one run to the next.
+const OSC_PORT = 53100;
+
+// Only one copy of the server can talk to the outstations, so a second copy just brings the first to the front
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    const window = BrowserWindow.getAllWindows()[0];
+    if (window) {
+      if (window.isMinimized()) window.restore();
+      window.focus();
+    }
+  });
+}
+
+let serverAccessDataPromise: Promise<ServerAccessData> | undefined;
+/**
+ * Start the database, the OSC connection to the outstations and the web server.
+ * These are only ever started once, however many times a window is opened.
+ */
+const startServices = () => {
+  if (serverAccessDataPromise) return serverAccessDataPromise;
+  new Database(
+    app.isPackaged
+      ? app.getPath("userData") + "/sqlite.db"
+      : path.join(__dirname, "../../sqlite.db")
+  );
+  const serverAccessData: ServerAccessData = {
+    OSCPorts: [OSC_PORT],
+    WebServerPort: 0,
+    IPAddress: ip.address(undefined, "ipv4"),
+  };
+  OSC.on("identity", (identity) => {
+    saveDeviceIdentity(identity)
+      .then(() => eventEmitter.emit("trpc.devices"))
+      .catch((err) => console.error("Could not save device identity", err));
+  });
+  serverAccessDataPromise = OSC.start(OSC_PORT)
+    .catch((err) => {
+      dialog.showErrorBox(
+        "CueB cannot start",
+        `CueB needs UDP port ${OSC_PORT} to talk to the outstations, but it could not be opened (${
+          err?.code ?? err
+        }).\n\nAnother program is probably using it - close that program and start CueB again.`
+      );
+      app.exit(1);
+      throw err;
+    })
+    .then(() => getAvailablePort(8080))
+    .then((port) => {
+      serverAccessData.WebServerPort = port;
+      server.listen(port);
+      return getDevices();
+    })
+    .then((devices) => {
+      devices.forEach((device) => {
+        OSC.addDevice(device.id, device.ip, device.port, device.uid);
+      });
+      ipcMain.on("requestServerAccessData", (event) => {
+        event.reply("serverAccessData", serverAccessData);
+      });
+      return serverAccessData;
+    });
+  return serverAccessDataPromise;
+};
 
 const createWindow = () => {
   // Create the browser window.
@@ -78,31 +146,8 @@ const createWindow = () => {
   }
   mainWindow.setResizable(true);
 
-  new Database(
-    app.isPackaged
-      ? app.getPath("userData") + "/sqlite.db"
-      : path.join(__dirname, "../../sqlite.db")
-  );
-  const serverAccessData: ServerAccessData = {
-    OSCPorts: [],
-    WebServerPort: 0,
-    IPAddress: ip.address(undefined, "ipv4"),
-  };
-  getAvailablePort(53100)
-    .then((port) => {
-      serverAccessData.OSCPorts.push(port);
-    })
-    .then(() => getAvailablePort(8080))
-    .then((port) => {
-      serverAccessData.WebServerPort = port;
-      new OSC(serverAccessData.OSCPorts);
-      server.listen(serverAccessData.WebServerPort);
-      return getDevices();
-    })
-    .then((devices) => {
-      devices.forEach((device) => {
-        OSC.createClient(device.id, device.ip, device.port);
-      });
+  startServices()
+    .then(() => {
       // Once Servers are running, load load the index.html of the app.
       if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
         mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
@@ -115,16 +160,14 @@ const createWindow = () => {
           )
         );
       }
-      ipcMain.on("requestServerAccessData", (event, arg) => {
-        event.reply("serverAccessData", serverAccessData);
-      });
-    });
+    })
+    .catch((err) => console.error("Could not start", err));
 };
 
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
-app.on("ready", createWindow);
+if (hasSingleInstanceLock) app.on("ready", createWindow);
 
 // Quit when all windows are closed, except on macOS. There, it's common
 // for applications and their menu bar to stay active until the user quits

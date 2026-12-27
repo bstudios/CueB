@@ -1,0 +1,1 @@
+ALTER TABLE devices ADD `devices.uid` text;

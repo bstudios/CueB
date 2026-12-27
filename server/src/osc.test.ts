@@ -1,0 +1,325 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { decodeOsc, encodeOsc, OscArg } from "./oscCodec";
+import {
+  CUE_EXPIRE_AFTER_MS,
+  CUE_RESEND_AT_MS,
+  FAILED_DISPLAY_MS,
+  OutstationManager,
+} from "./osc";
+
+const SERVER_PORT = 53100;
+const IP = "10.0.0.20";
+const PORT = 53001;
+
+type Sent = { address: string; args: OscArg[]; ip: string; port: number };
+
+const setup = () => {
+  const sent: Sent[] = [];
+  const manager = new OutstationManager();
+  manager.attach(
+    {
+      send: (data, port, ip) => {
+        const message = decodeOsc(data);
+        if (message === null) throw new Error("Sent an invalid packet");
+        sent.push({ ...message, ip, port });
+      },
+      close: () => undefined,
+    },
+    SERVER_PORT
+  );
+  const statusEvents = vi.fn();
+  manager.on("status", statusEvents);
+  /** Pretend that an outstation has sent us its status */
+  const status = (
+    overrides: {
+      uid?: string;
+      state?: number;
+      session?: number;
+      seq?: number;
+      needAck?: number;
+      ip?: string;
+      port?: number;
+    } = {}
+  ) =>
+    manager.receive(
+      encodeOsc("/cueb/status", [
+        overrides.uid ?? "uid-a",
+        77,
+        4,
+        overrides.state ?? 1,
+        overrides.session ?? 0,
+        overrides.seq ?? 0,
+        overrides.needAck ?? 0,
+        "8.1.0",
+      ]),
+      { address: overrides.ip ?? IP, port: overrides.port ?? PORT }
+    );
+  const sets = () => sent.filter((message) => message.address === "/cueb/set");
+  const pings = () => sent.filter((message) => message.address === "/cueb/ping");
+  return { manager, sent, status, sets, pings, statusEvents };
+};
+
+describe("OutstationManager", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends a cue several times straight away, then backs off, then gives up", () => {
+    const { manager, status, sets } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    const failed = vi.fn();
+    manager.on("cueFailed", failed);
+
+    manager.setState(1, 5);
+    expect(sets()).toHaveLength(1);
+    expect(sets()[0]).toMatchObject({ ip: IP, port: PORT });
+    expect(sets()[0].args).toEqual([manager.session, 1, 5, SERVER_PORT]);
+    expect(manager.getStatuses()[1].pending).toBe(5);
+
+    vi.advanceTimersByTime(50);
+    expect(sets()).toHaveLength(3);
+    vi.advanceTimersByTime(CUE_EXPIRE_AFTER_MS - 51);
+    expect(sets()).toHaveLength(1 + CUE_RESEND_AT_MS.length);
+    expect(failed).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(failed).toHaveBeenCalledWith(1, 5);
+    expect(manager.getStatuses()[1]).toMatchObject({ pending: null, failed: 5 });
+
+    // ... and it is never sent again, however long we wait
+    vi.advanceTimersByTime(60000);
+    expect(sets()).toHaveLength(1 + CUE_RESEND_AT_MS.length);
+    expect(manager.getStatuses()[1].failed).toBeNull();
+  });
+
+  it("stops sending as soon as the outstation confirms the cue", () => {
+    const { manager, status, sets } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    manager.setState(1, 2);
+    status({ state: 2, session: manager.session, seq: 1 });
+    expect(manager.getStatuses()[1]).toMatchObject({ state: 2, pending: null });
+    vi.advanceTimersByTime(5000);
+    expect(sets()).toHaveLength(1);
+    expect(manager.getStatuses()[1].failed).toBeNull();
+  });
+
+  it("is not fooled by the right state with the wrong sequence", () => {
+    const { manager, status } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    manager.setState(1, 2);
+    manager.setState(1, 5);
+    // A reply to the first cue, and a reply from before this server started
+    status({ state: 5, session: manager.session, seq: 1 });
+    status({ state: 5, session: manager.session + 1, seq: 99 });
+    expect(manager.getStatuses()[1].pending).toBe(5);
+    status({ state: 5, session: manager.session, seq: 2 });
+    expect(manager.getStatuses()[1].pending).toBeNull();
+  });
+
+  it("confirms a go even if the green light has already gone off again", () => {
+    const { manager, status, sets } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    manager.setState(1, 5);
+    // The confirmation was lost; the next thing we hear is after the auto off
+    status({ state: 1, session: manager.session, seq: 1, needAck: 1 });
+    expect(manager.getStatuses()[1]).toMatchObject({ state: 1, pending: null });
+    vi.advanceTimersByTime(5000);
+    expect(sets()).toHaveLength(1);
+  });
+
+  it("never delivers a cue late to an outstation that was offline", () => {
+    const { manager, status, sets } = setup();
+    manager.addDevice(1, IP, PORT);
+    manager.setState(1, 5);
+    vi.advanceTimersByTime(10 * 60 * 1000);
+    const before = sets().length;
+    status();
+    expect(manager.getStatuses()[1]).toMatchObject({ state: 1, pending: null });
+    vi.advanceTimersByTime(60000);
+    expect(sets()).toHaveLength(before);
+  });
+
+  it("replaces a pending cue with a newer one", () => {
+    const { manager, status, sets } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    manager.setState(1, 2);
+    manager.setState(1, 5);
+    vi.advanceTimersByTime(20);
+    const states = sets().map((message) => message.args[2]);
+    expect(states).toEqual([2, 5, 5]);
+  });
+
+  it("does not un-acknowledge a standby, but does re-fire a go", () => {
+    const { manager, status, sets } = setup();
+    manager.addDevice(1, IP, PORT);
+    status({ state: 3 });
+    manager.setState(1, 2);
+    expect(sets()).toHaveLength(0);
+    status({ state: 5 });
+    manager.setState(1, 5);
+    expect(sets()).toHaveLength(1);
+  });
+
+  it("cancels a pending cue when asked for the state the outstation is already in", () => {
+    const { manager, status, sets } = setup();
+    manager.addDevice(1, IP, PORT);
+    status({ state: 1 });
+    manager.setState(1, 5);
+    manager.setState(1, 1);
+    vi.advanceTimersByTime(5000);
+    expect(sets()).toHaveLength(1);
+    expect(manager.getStatuses()[1]).toMatchObject({ pending: null, failed: null });
+  });
+
+  it("rejects unknown devices and invalid states", () => {
+    const { manager } = setup();
+    manager.addDevice(1, IP, PORT);
+    expect(() => manager.setState(2, 5)).toThrow();
+    expect(() => manager.setState(1, 0)).toThrow();
+    expect(() => manager.setState(1, 8)).toThrow();
+    expect(() => manager.setState(1, 2.5)).toThrow();
+  });
+
+  it("acknowledges a change made on the outstation", () => {
+    const { manager, status, sent } = setup();
+    manager.addDevice(1, IP, PORT);
+    status({ state: 3, needAck: 1 });
+    const acks = sent.filter((message) => message.address === "/cueb/ack");
+    expect(acks).toHaveLength(1);
+    expect(acks[0].args).toEqual([77, 4]);
+    expect(manager.getStatuses()[1].state).toBe(3);
+  });
+
+  it("pings about once a second while online and less often when offline", () => {
+    const { manager, status, pings } = setup();
+    manager.addDevice(1, IP, PORT);
+    expect(pings()).toHaveLength(1);
+    expect(pings()[0].args).toEqual([manager.session, SERVER_PORT]);
+    // Answer every ping, as an outstation would
+    for (let i = 0; i < 100; i++) {
+      vi.advanceTimersByTime(100);
+      status();
+    }
+    const online = pings().length;
+    expect(online).toBeGreaterThanOrEqual(8);
+    expect(online).toBeLessThanOrEqual(11);
+    expect(manager.getStatuses()[1].state).toBe(1);
+
+    vi.advanceTimersByTime(4000);
+    expect(manager.getStatuses()[1].state).toBe(false);
+    const before = pings().length;
+    vi.advanceTimersByTime(60000);
+    const offline = pings().length - before;
+    expect(offline).toBeGreaterThanOrEqual(17);
+    expect(offline).toBeLessThanOrEqual(21);
+  });
+
+  it("learns the unique id, then follows the outstation to a new address", () => {
+    const { manager, status, sets } = setup();
+    const identity = vi.fn();
+    manager.on("identity", identity);
+    manager.addDevice(1, IP, PORT);
+    status({ uid: "uid-a" });
+    expect(identity).toHaveBeenCalledWith({ id: 1, ip: IP, port: PORT, uid: "uid-a" });
+
+    // A different outstation has been given the old address: it is not ours
+    status({ uid: "uid-b", state: 6 });
+    expect(manager.getStatuses()[1].state).toBe(1);
+
+    status({ uid: "uid-a", ip: "10.0.0.99" });
+    expect(identity).toHaveBeenLastCalledWith({
+      id: 1,
+      ip: "10.0.0.99",
+      port: PORT,
+      uid: "uid-a",
+    });
+    manager.setState(1, 2);
+    expect(sets()[0].ip).toBe("10.0.0.99");
+  });
+
+  it("tells apart outstations sharing an address by their port", () => {
+    const { manager, status } = setup();
+    manager.addDevice(1, IP, 53001);
+    manager.addDevice(2, IP, 53002);
+    status({ uid: "uid-b", port: 53002, state: 6 });
+    expect(manager.getStatuses()[1].state).toBe(false);
+    expect(manager.getStatuses()[2].state).toBe(6);
+  });
+
+  it("stops everything for a device that is removed with a cue pending", () => {
+    const { manager, status, sent } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    manager.setState(1, 5);
+    manager.removeDevice(1);
+    const before = sent.length;
+    vi.advanceTimersByTime(60000);
+    expect(sent).toHaveLength(before);
+    expect(manager.getStatuses()).toEqual({});
+  });
+
+  it("only emits a status event when something has changed", () => {
+    const { manager, status, statusEvents } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    statusEvents.mockClear();
+    for (let i = 0; i < 20; i++) {
+      vi.advanceTimersByTime(500);
+      status();
+    }
+    expect(statusEvents).not.toHaveBeenCalled();
+  });
+
+  it("clears a failed cue after a while, or when another cue is sent", () => {
+    const { manager, status } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    manager.setState(1, 5);
+    vi.advanceTimersByTime(CUE_EXPIRE_AFTER_MS);
+    expect(manager.getStatuses()[1].failed).toBe(5);
+    manager.setState(1, 2);
+    expect(manager.getStatuses()[1]).toMatchObject({ failed: null, pending: 2 });
+    vi.advanceTimersByTime(CUE_EXPIRE_AFTER_MS);
+    expect(manager.getStatuses()[1].failed).toBe(2);
+    vi.advanceTimersByTime(FAILED_DISPLAY_MS);
+    expect(manager.getStatuses()[1].failed).toBeNull();
+  });
+
+  it("finds outstations that are not in the project", async () => {
+    const { manager, status } = setup();
+    manager.addDevice(1, IP, PORT);
+    status({ uid: "uid-a" });
+    const scan = manager.discover(1500);
+    status({ uid: "uid-a" });
+    status({ uid: "uid-new", ip: "10.0.0.31" });
+    status({ uid: "uid-new", ip: "10.0.0.31" });
+    vi.advanceTimersByTime(1500);
+    expect(await scan).toEqual([
+      { ip: "10.0.0.31", port: PORT, uid: "uid-new", firmware: "8.1.0" },
+    ]);
+    // Outside of a scan, strangers are ignored
+    expect(() => status({ uid: "uid-other", ip: "10.0.0.32" })).not.toThrow();
+  });
+
+  it("ignores packets that are not valid status messages", () => {
+    const { manager } = setup();
+    manager.addDevice(1, IP, PORT);
+    const rinfo = { address: IP, port: PORT };
+    expect(() => {
+      manager.receive(Buffer.from("rubbish"), rinfo);
+      manager.receive(Buffer.alloc(0), rinfo);
+      manager.receive(encodeOsc("/cueb/status", []), rinfo);
+      manager.receive(encodeOsc("/cueb/status", [1, 2, 3, 4, 5, 6, 7]), rinfo);
+      manager.receive(encodeOsc("/cueb/outstationState", [5, "uid"]), rinfo);
+    }).not.toThrow();
+    expect(manager.getStatuses()[1].state).toBe(false);
+  });
+});

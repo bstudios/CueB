@@ -8,6 +8,7 @@ import {
 
 import { useNavigate } from "react-router-dom";
 import { Device } from "../../../../server/src/db/controllers/devices";
+import type { DeviceStatus } from "../../../../server/src/osc";
 import { trpc } from "../../trpc/TRPCProvider";
 import { notifications } from "@mantine/notifications";
 
@@ -69,7 +70,7 @@ const SyncDeviceButton = (props: { device: Device }) => {
   );
 };
 
-export const DeviceCard = (props: { device: Device }) => {
+export const DeviceCard = (props: { device: Device; status?: DeviceStatus }) => {
   const navigate = useNavigate();
   const deleteDevice = trpc.devices.delete.useMutation();
   if (!props.device) return <Text>Loading</Text>;
@@ -78,7 +79,12 @@ export const DeviceCard = (props: { device: Device }) => {
       <Text>{props.device.name ?? ""}</Text>
       <Text>{props.device.location}</Text>
       <Badge variant="outline">IP: {props.device?.ip}</Badge>
-      <Badge variant="light">Version ??</Badge>
+      <Badge variant="light">
+        {props.status?.firmware ? "Version " + props.status.firmware : "Version ??"}
+      </Badge>
+      <Badge variant="dot" color={props.status && props.status.state !== false ? "green" : "red"}>
+        {props.status && props.status.state !== false ? "Online" : "Offline"}
+      </Badge>
       <Menu withinPortal>
         <Menu.Target>
           <Button variant="light" fullWidth mt="md" radius="md">

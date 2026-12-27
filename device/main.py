@@ -21,15 +21,16 @@ try:
 except ImportError:
     import uselect as select
 from uosc.server import handle_osc
-from uosc.client import Client
+from uosc.client import create_message
 from aswitch import Pushbutton, Delay_ms
 
 import configStore
+from protocol import Protocol
 
 '''
 CONFIG
 '''
-VERSION = '8.0.2'
+VERSION = '8.1.0'
 SERIAL = 'CUEBGEN2-?'
 CUSTOMMAC = 'none' #set to string "none" to disable, format is without : - so "0271835c629b"  
 # Buttons & LEDs - Pinout
@@ -67,11 +68,26 @@ Program Begins
 print("[MAIN] Booting version", VERSION)
 
 
+
+def getUniqueId():
+    # This is something a bit like the the mac address, the idea is its unique to a particular board
+    try:
+        return ubinascii.hexlify(machine.unique_id()).decode("utf-8")
+    except:
+        print("Error getting unique id")
+        return 'ERRRR'
+deviceUniqueId = getUniqueId()
+
+def getBootId():
+    # A random number picked on each boot, so the server can tell that we have restarted
+    try:
+        return int.from_bytes(os.urandom(4), 'big') & 0x3FFFFFFF
+    except:
+        return time.ticks_us() & 0x3FFFFFFF
+
 '''
 Main State Logic
 '''
-state = 0 # The state we are in
-serverState = 1 # The state that the server thinks we are in - minus 1 is unknown state - server isn't sure. Set to 1 to start with to prevent excess retransmision on boot
 def translateState(stateInt):
     # Translates the state integer into a human readable string
     if (stateInt == 0):
@@ -104,14 +120,24 @@ autoGreenOffLastGreen = 0
 # Automatically turn off the green light after x seconds
 async def autoGreenOff():
     await asyncio.sleep_ms(autoGreenOffTimer * 1000)
-    if (state == 5 and time.ticks_diff(time.ticks_ms(), autoGreenOffLastGreen) >= (autoGreenOffTimer * 1000)):
+    if (proto.state == 5 and time.ticks_diff(time.ticks_ms(), autoGreenOffLastGreen) >= (autoGreenOffTimer * 1000)):
         setState(1)
 
-def setState(newState):
-    global state, autoGreenOffLastGreen
-    print("[STATE] State changed from ", translateState(state), "to", translateState(newState))
-    state = newState
-    transmitState()
+# The socket used for all OSC traffic - created once the network is up
+oscSocket = None
+def oscSend(ip, port, address, *args):
+    # Sends an OSC message. This must never raise - a failed send (cable pulled, no route, buffer full) is recovered by the protocol's retransmissions
+    if (oscSocket is None):
+        return
+    try:
+        oscSocket.sendto(create_message(address, *args), (ip, port))
+    except Exception as e:
+        print("[OSC] Send failed", e)
+
+def applyState(newState):
+    # Drives the LEDs for a state. Called by the protocol whenever the state changes, whether the server or this outstation changed it
+    global autoGreenOffLastGreen
+    print("[STATE] State is now", translateState(newState))
     if (newState == 1):
         LEDOff(getLEDIdByName("OUTSTATION-STANDBY"))
         LEDOff(getLEDIdByName("OUTSTATION-GO"))
@@ -137,15 +163,22 @@ def setState(newState):
         LEDFlash(getLEDIdByName("OUTSTATION-STANDBY"))
         LEDFlash(getLEDIdByName("OUTSTATION-GO"))
 
+proto = Protocol(deviceUniqueId, VERSION, getBootId(), oscSend, applyState, time.ticks_ms, time.ticks_diff)
+
+def setState(newState):
+    # Change the state from this outstation (button press or timer) - the protocol tells the server
+    proto.local_change(newState)
+
+
 '''
 Setup Buttons & LEDs - Interrupts
 '''
 def buttonPress(data):
     if (str(data) == "OUTSTATION-STANDBY"):
-        if (state == 2):
+        if (proto.state == 2):
             setState(3)
     elif(str(data) == "OUTSTATION-GO"):
-        if (state == 4):
+        if (proto.state == 4):
             setState(5)
 
 def buttonRelease(data):
@@ -154,12 +187,12 @@ def buttonLong(data):
     print("Button long", data)
 def buttonDoubleClick(data):
     if (str(data) == "OUTSTATION-GO"):
-        if (state == 6):
+        if (proto.state == 6):
             setState(1)
-        elif (state != 0):
+        elif (proto.state != 0):
             setState(6)
     if (str(data) == "OUTSTATION-STANDBY"):
-        if (state == 6):
+        if (proto.state == 6):
             setState(1)
 
 # https://github.com/peterhinch/micropython-async/blob/99421dcceefe8f039a1776bb1fc68f87ed085b91/v2/DRIVERS.md
@@ -261,14 +294,6 @@ deviceBroadcastAddress = (".".join(map(str,[(ioctet | ~moctet) & 0xff for ioctet
 print("[NETWORK] Got IP " + str(deviceIp))
 LEDOn(getLEDIdByName("RED-STATUS")) # Red on = has network
 
-def getUniqueId():
-    # This is something a bit like the the mac address, the idea is its unique to a particular board
-    try:
-        return ubinascii.hexlify(machine.unique_id()).decode("utf-8")
-    except:
-        print("Error getting unique id")
-        return 'ERRRR'
-deviceUniqueId = getUniqueId()
 
 
 '''
@@ -307,18 +332,24 @@ deviceCpuTemp = machine.ADC(4)
 def prepareConfigString():
     tempReading = deviceCpuTemp.read_u16() * (3.3 / 65535)
     temperature = 27 - (tempReading - 0.706)/0.001721
+    try:
+        # Read these fresh, as a DHCP renewal can change them after boot
+        currentIp, currentSubnetMask, currentGateway, currentDnsServer = nic.ifconfig()
+    except:
+        currentIp, currentSubnetMask, currentGateway, currentDnsServer = deviceIp, deviceSubnetMask, deviceGateway, deviceDnsServer
     rtn = {
         'version': str(VERSION),
         'serial': str(SERIAL),
         'type': 'cueb',
         'uid': deviceUniqueId,
-        'stateString': translateState(state),
-        'state': state,
+        'stateString': translateState(proto.state),
+        'state': proto.state,
+        'serverConnected': proto.server_alive(),
         'network': {
-            'ip': deviceIp,
-            'subnetMask': deviceSubnetMask,
-            'gateway': deviceGateway,
-            'dnsServer': deviceDnsServer,
+            'ip': currentIp,
+            'subnetMask': currentSubnetMask,
+            'gateway': currentGateway,
+            'dnsServer': currentDnsServer,
             'routingPrefix': deviceRoutingPrefix,
             'broadcastAddress': deviceBroadcastAddress
         },
@@ -451,15 +482,26 @@ app.run(host='0.0.0.0', port=80, loop_forever=False)
 
 '''
 OSC
+
+See protocol.py for the message handling, and the Readme for the message reference.
+The outstation listens on every address it has, and only ever sends to the server that last spoke to it.
 '''
 
 MAX_DGRAM_SIZE = 1472
-async def oscServer(host, port, cb, **params):
-    print("[OSC] Starting UDP server listening on",host)
-    ai = socket.getaddrinfo(host, port)[0]  # blocking!
+
+def oscMessageReceived(timetag, data):
+    oscaddr, tags, args, src = data
+    srcIp = src[0] if isinstance(src, (tuple, list)) else str(src)
+    if (not proto.on_message(oscaddr, args, srcIp)):
+        print("[OSC] Ignored message", oscaddr, tags, args, "from", srcIp)
+
+async def oscServer(port):
+    global oscSocket
+    print("[OSC] Starting UDP server on port", port)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setblocking(False)
-    sock.bind(ai[-1])
+    sock.bind(socket.getaddrinfo("0.0.0.0", port)[0][-1])
+    oscSocket = sock
 
     p = select.poll()
     p.register(sock, select.POLLIN)
@@ -470,107 +512,104 @@ async def oscServer(host, port, cb, **params):
     while True:
         try:
             for res in poll(1):
-                if res[1] & (select.POLLERR | select.POLLHUP):
-                    print("[OSC] UDPServer.serve: unexpected socket error.")
-                    break
-                elif res[1] & select.POLLIN:
+                if res[1] & select.POLLIN:
                     buf, addr = sock.recvfrom(MAX_DGRAM_SIZE)
-                    asyncio.create_task(cb(res[0], buf, addr, **params))
+                    handle_osc(buf, addr, dispatch=oscMessageReceived)
+                elif res[1] & (select.POLLERR | select.POLLHUP):
+                    print("[OSC] Unexpected socket error")
+            proto.tick() # Retransmits any state change the server has not yet acknowledged
             await asyncio.sleep(0.0)
         except asyncio.CancelledError:
-            print("[OSC] UDPServer.serve task cancelled.")
-            break
-
-    # Shutdown server
-    sock.close()
-    setState(0)
-    print("[OSC] Server shutdown")
-
-def transmitState(confirmInSync=False):
-    oscClient.send("/cueb/outstationState/confirmInSync" if confirmInSync else "/cueb/outstationState", state, deviceUniqueId)
-    
-async def retransmitState():
-    # Rebroadcast the state every 200ms if the server has ended up in a different state - this is normally if they didn't hear the message the first time to say that state had changed
-    while True:
-        if (state != serverState):
-            transmitState(True)
-            print("[OSC] Retransmitting state as state held does not match known server state",state,serverState)
-        await asyncio.sleep_ms(200)
-
-asyncio.create_task(retransmitState())
-
-async def handle_request(sock, data, caddr, **params):
-    handle_osc(data, caddr, **params)
-
-'''
-Function that handles receipt of an OSC message
-'''
-lastOSCMessageReceived = 0
-def oscMessageReceived(timetag, data):
-    global lastOSCMessageReceived, serverState
-    oscaddr, tags, args, src = data
-    if (oscaddr.startswith("/reply/")):
-        return
-    lastOSCMessageReceived = time.ticks_ms()
-    if (oscaddr == "/cueb/outstationState" and len(args) == 1 and tags == "f" and src != deviceIp):
-        # A message has come in from the server with a state to set the state of this device to
-        serverState = int(args[0])
-        if (state != int(args[0])):
-            setState(int(args[0])) # This will also transmit the state
-            print("[OSC] Received state change message from", src, "with state", int(args[0]))
-        else:
-            print("[OSC] Received state retransmit message from", src, "with state", int(args[0]),"so replying to acknowledge")
-            transmitState()
-    elif (oscaddr == "/cueb/outstationState/confirmInSync" and len(args) == 1 and tags == "f" and src != deviceIp):
-        # Server is confirming its state for us to provide reassurance - we don't need to return this (or we get in a loop!)
-        print("[OSC] Server confirms its state is",args[0])
-        serverState = int(args[0])
-    elif (oscaddr == "/cueb/outstationState" and len(args) == 0 and tags == "" and src != deviceIp):
-        # The server is asking us to confirm what the state is - we should assume the server doesn't know
-        serverState = -1
-        transmitState()
-    elif (oscaddr == "/cueb/ping" and len(args) == 0 and tags == "" and src != deviceIp):
-        print("[OSC] Ping from", src, "returning pong")
-        oscClient.send("/cueb/pong", deviceUniqueId)
-    else:
-        print(oscaddr)
-        print(tags)
-        print(args)
-        print(len(args))
-        print(src)
-
-oscClient = Client(deviceBroadcastAddress, int(configStore.getConfig("osc-sendport")))
+            raise
+        except Exception as e:
+            # Nothing that goes wrong with a single packet should be able to stop the outstation
+            print("[OSC] Error in polling loop", e)
+            await asyncio.sleep_ms(50)
 
 '''
 Function to set LEDs based on last connected state
 '''
 async def isConnectedToAServer():
+    secondsWithoutServer = 0
     while True:
-        if (not nic.isconnected()):
-            LEDFlash(getLEDIdByName("RED-STATUS"))
-        elif (nic.isconnected()):
-            LEDOn(getLEDIdByName("RED-STATUS"))
-        
-        if (time.ticks_diff(time.ticks_ms(), lastOSCMessageReceived) > 600000):
-            # After 10 minutes of no messages, just turn the LED off as it's a sort of "sleep" state
-            LEDOff(getLEDIdByName("AMBER-STATUS"))
-        elif (time.ticks_diff(time.ticks_ms(), lastOSCMessageReceived) > 5000):
-            # After 5 second of no messages, flash the LED
-            LEDFlash(getLEDIdByName("AMBER-STATUS"))
-        else:
-            LEDOn(getLEDIdByName("AMBER-STATUS"))
+        try:
+            if (not nic.isconnected()):
+                LEDFlash(getLEDIdByName("RED-STATUS"))
+            else:
+                LEDOn(getLEDIdByName("RED-STATUS"))
+
+            if (proto.server_alive()):
+                # Heard from a server in the last 5 seconds
+                secondsWithoutServer = 0
+                LEDOn(getLEDIdByName("AMBER-STATUS"))
+            elif (secondsWithoutServer > 600):
+                # After 10 minutes of no messages, just turn the LED off as it's a sort of "sleep" state
+                LEDOff(getLEDIdByName("AMBER-STATUS"))
+            else:
+                secondsWithoutServer += 1
+                LEDFlash(getLEDIdByName("AMBER-STATUS"))
+        except Exception as e:
+            print("[MAIN] Error updating status LEDs", e)
         await asyncio.sleep_ms(1000)
 
 asyncio.create_task(isConnectedToAServer())  
 
 '''
+Watchdog
+
+If the main loop ever stops running (a crash, a hang in a driver) the watchdog hard resets the board after 8 seconds, so an outstation cannot be left frozen with its lights stuck.
+It cannot be stopped once started, which gets in the way when working on the device over USB: to boot without it, hold the standby button while powering on, or set the watchdog setting to 0.
+'''
+watchdog = None
+standbyButtonHeldAtBoot = BUTTONS[0]['var'].value() == 0
+if (configStore.getConfig("mainlogic-watchdog") != "0" and not standbyButtonHeldAtBoot):
+    try:
+        watchdog = machine.WDT(timeout=8000)
+        print("[MAIN] Watchdog enabled")
+    except Exception as e:
+        print("[MAIN] Could not start watchdog", e)
+else:
+    print("[MAIN] Watchdog disabled")
+
+async def feedWatchdog():
+    while True:
+        if (watchdog is not None):
+            watchdog.feed()
+        await asyncio.sleep_ms(1000)
+
+asyncio.create_task(feedWatchdog())
+
+def handleTaskException(loop, context):
+    # An exception escaped from a background task - log it rather than lose it silently
+    print("[MAIN] Unhandled exception in task", context.get("message"))
+    try:
+        sys.print_exception(context["exception"])
+    except:
+        pass
+
+try:
+    asyncio.get_event_loop().set_exception_handler(handleTaskException)
+except Exception as e:
+    print("[MAIN] Could not set exception handler", e)
+
+'''
     MAIN LOOP
 '''
 
-
 try:
-    # To listen to OSC broadcast instead, change to asyncio.run(oscServer(deviceRoutingPrefix, int(configStore.getConfig("osc-recieveport")), handle_request, dispatch=oscMessageReceived))
-    asyncio.run(oscServer(deviceIp, int(configStore.getConfig("osc-recieveport")), handle_request, dispatch=oscMessageReceived))
+    asyncio.run(oscServer(int(configStore.getConfig("osc-recieveport"))))
+    print("[MAIN] Main loop ended unexpectedly")
 except KeyboardInterrupt:
-    setState(0)
-    pass
+    # Stopped from the USB console. If the watchdog is running it will reset the board shortly
+    print("[MAIN] Stopped by keyboard interrupt")
+    raise
+except Exception as e:
+    print("[MAIN] Main loop crashed")
+    try:
+        sys.print_exception(e)
+    except:
+        pass
+# Only reached if the main loop ended or crashed - restart rather than sit dead
+time.sleep(2)
+reboot()
+

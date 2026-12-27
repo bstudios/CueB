@@ -19,9 +19,8 @@ import {
   getDevices,
   syncDevice,
 } from "./db/controllers/devices";
-import { OSC } from "./osc";
+import { DeviceStatuses, OSC, STATE_MAX, STATE_MIN } from "./osc";
 import { mimeTypes } from "./utils/mimeTypes";
-import { scanForDevices } from "./utils/scanForDevices";
 
 function createContext(
   _opts: CreateHTTPContextOptions | CreateWSSContextFnOptions
@@ -34,6 +33,9 @@ const publicProcedure = t.procedure;
 const router = t.router;
 
 export const eventEmitter = new EventEmitter();
+// Every connected client adds a listener to each of these, so the default limit of 10 is too low
+eventEmitter.setMaxListeners(0);
+OSC.setMaxListeners(0);
 
 const connectionStatusRouter = router({
   connectionStatus: publicProcedure.query(() => {
@@ -43,7 +45,7 @@ const connectionStatusRouter = router({
     return observable<{ status: number }>((emit) => {
       const timer = setInterval(() => {
         emit.next({ status: 200 });
-      }, 200);
+      }, 1000);
 
       return () => {
         clearInterval(timer);
@@ -64,9 +66,7 @@ const devicesRouter = router({
       // When client joins, send them the current devices
       broadcast();
 
-      eventEmitter.on("trpc.devices", () => {
-        broadcast();
-      });
+      eventEmitter.on("trpc.devices", broadcast);
       return () => {
         eventEmitter.off("trpc.devices", broadcast);
       };
@@ -105,30 +105,34 @@ const devicesRouter = router({
       return sync;
     }),
   subStatus: publicProcedure.subscription(() => {
-    return observable<{ [deviceId: number]: number | false }>((emit) => {
+    return observable<DeviceStatuses>((emit) => {
       const broadcast = () => {
-        emit.next(OSC.deviceStatus);
+        emit.next(OSC.getStatuses());
       };
 
-      // When client joins, send them the current devices
+      // When client joins, send them the current statuses
       broadcast();
 
-      eventEmitter.on("trpc.deviceStatus", () => {
-        broadcast();
-      });
+      OSC.on("status", broadcast);
       return () => {
-        eventEmitter.off("trpc.deviceStatus", broadcast);
+        OSC.off("status", broadcast);
       };
     });
   }),
   setState: publicProcedure
-    .input(z.object({ id: z.number(), newState: z.number() }))
+    .input(
+      z.object({
+        id: z.number(),
+        newState: z.number().int().min(STATE_MIN).max(STATE_MAX),
+      })
+    )
     .mutation(({ input }) => {
-      OSC.setStatus(input.id, input.newState);
+      OSC.setState(input.id, input.newState);
       return {};
     }),
   scanForDevices: publicProcedure.mutation(() => {
-    return scanForDevices();
+    // One broadcast packet per network - outstations not yet in the project reply
+    return OSC.discover();
   }),
 });
 

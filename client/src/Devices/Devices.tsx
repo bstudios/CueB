@@ -12,6 +12,7 @@ import { useState } from "react";
 import { DeviceCard } from "./Components/DeviceCard";
 import { trpc } from "../trpc/TRPCProvider";
 import { DevicesList } from "../../../server/src/db/controllers/devices";
+import type { DeviceStatuses } from "../../../server/src/osc";
 import { useDisclosure } from "@mantine/hooks";
 import { useForm } from "@mantine/form";
 import { notifications } from "@mantine/notifications";
@@ -82,9 +83,9 @@ export const ManualAddDeviceModal = () => {
 
 export const Devices = () => {
   const [devices, setDevices] = useState<DevicesList | false>(false);
+  const [deviceStatus, setDeviceStatus] = useState<DeviceStatuses>({});
   const scanForDevices = trpc.devices.scanForDevices.useMutation();
   const findDevices = () => scanForDevices.mutate();
-  console.log(scanForDevices.data);
 
   trpc.devices.sub.useSubscription(undefined, {
     onStarted() {
@@ -97,6 +98,14 @@ export const Devices = () => {
       console.error("[Devices Subscription]", err);
     },
   });
+  trpc.devices.subStatus.useSubscription(undefined, {
+    onData(data) {
+      setDeviceStatus(data);
+    },
+    onError(err) {
+      console.error("[Devices status Subscription]", err);
+    },
+  });
   if (!devices) return <Loader size="xl" type="dots" />;
   return (
     <>
@@ -107,7 +116,7 @@ export const Devices = () => {
             //.sort((a, b) => a.channel - b.channel)
             .map((device, i) => (
               <Grid.Col span={{ base: 12, sm: 6, md: 4, lg: 3, xl: 2 }} key={i}>
-                <DeviceCard device={device} />
+                <DeviceCard device={device} status={deviceStatus[device.id]} />
               </Grid.Col>
             ))}
       </Grid>
@@ -188,8 +197,11 @@ export const Devices = () => {
       ) : null}
       {scanForDevices.data && scanForDevices.data.length > 0 ? (
         <ul>
-          {scanForDevices.data.map((device, i) => (
-            <li key={i}>{device}</li>
+          {scanForDevices.data.map((device) => (
+            <li key={device.uid}>
+              {device.ip} (port {device.port}
+              {device.firmware ? ", version " + device.firmware : ""})
+            </li>
           ))}
         </ul>
       ) : null}

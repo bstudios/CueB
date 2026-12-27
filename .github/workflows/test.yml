@@ -1,0 +1,35 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: ["Gen2"]
+  push:
+    branches: ["Gen2"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  device:
+    name: Outstation protocol
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s device/tests -v
+  server:
+    name: Server protocol
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: npm
+          cache-dependency-path: "server/package-lock.json"
+      # Scripts are skipped as the tests do not need Electron or the native database module
+      - run: npm ci --ignore-scripts
+      - run: npm test
