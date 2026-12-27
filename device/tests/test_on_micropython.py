@@ -6,9 +6,11 @@ release ships - actually loads and behaves on the MicroPython runtime: its async
 handling. They use the desktop build of MicroPython, which shares the language and standard library with the
 Pico's but not its network stack or flash file system, so they are not a substitute for trying a real board.
 
-Needs `micropython` on the PATH (`apt install micropython` on Ubuntu 24.04 gives 1.22, matching the boards)
-and, for the compiled firmware, `pip install mpy-cross==1.22.2`. Tests are skipped when these are missing,
-unless REQUIRE_MICROPYTHON is set - which CI does, so that they cannot be skipped there by accident.
+Needs a desktop build of MicroPython: either `micropython` on the PATH, or the MICROPYTHON environment variable
+set to one (CI builds the release the boards run, and also uses the older one that Ubuntu packages, to prove
+that compiled firmware loads on both). For the compiled firmware it also needs `pip install mpy-cross==1.29.0.post2`.
+Tests are skipped when these are missing, unless REQUIRE_MICROPYTHON is set - which CI does, so that they cannot
+be skipped there by accident.
 
     python3 -m unittest discover -s device/tests
 """
@@ -27,7 +29,7 @@ import unittest
 DEVICE = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SCRIPTS = os.path.join(DEVICE, "tests", "micropython")
 REQUIRED = bool(os.environ.get("REQUIRE_MICROPYTHON"))
-MICROPYTHON = shutil.which("micropython")
+MICROPYTHON = os.environ.get("MICROPYTHON") or shutil.which("micropython")
 
 
 def have_mpy_cross():
@@ -189,6 +191,29 @@ class OnMicroPython(unittest.TestCase):
         self.assertIn("Timed out", report.get("REFUSED", ""), report)
         self.assertLess(int(report["TOOK"]), 8000, report)
         self.assertLess(int(report["STALL"]), 100, report)
+        self.assertEqual(read_tree(pico), before)
+
+    @unittest.skipUnless(HAVE_MPY_CROSS, "mpy-cross is not installed")
+    def test_firmware_in_a_format_this_micropython_cannot_load_is_refused(self):
+        pico = self.new_pico()
+        before = read_tree(pico)
+        # Serve the same firmware, but claiming to be in a later format
+        web = tempfile.mkdtemp(dir=self.work)
+        shutil.copytree(os.path.join(self.web, "firmware"), os.path.join(web, "firmware"))
+        with open(os.path.join(web, "firmware", "manifest.json")) as f:
+            manifest = json.load(f)
+        self.assertEqual(manifest["mpy"], 6)
+        manifest["mpy"] = 7
+        with open(os.path.join(web, "firmware", "manifest.json"), "w") as f:
+            json.dump(manifest, f)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), lambda *args: QuietHandler(*args, directory=web))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            report = self.stage(pico, port=server.server_address[1])
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("different MicroPython", report.get("REFUSED", ""), report)
         self.assertEqual(read_tree(pico), before)
 
     def test_unreachable_server_and_same_version_change_nothing(self):

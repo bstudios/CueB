@@ -2,7 +2,7 @@
 
 CueB is a cue light system for theatre. The DSM (deputy stage manager) sends **standby** and **go** cues from a computer to **outstations** around the building - small boxes with a red standby light, a green go light and a button for the operator to acknowledge with.
 
-This is the code for CueB Gen 2. It is a different architecture to [Gen 1](https://github.com/bstudios/CueB/tree/Gen1), and is based on networked outstations which are W5500 EVB Raspberry Pi Pico boards from Wiznet.
+This is the code for CueB Gen 2. It is a different architecture to [Gen 1](https://github.com/bstudios/CueB/tree/Gen1), and is based on networked outstations which are W5500 EVB Raspberry Pi Pico boards from Wiznet, running MicroPython 1.29.
 
 The code is split into three parts:
 
@@ -347,13 +347,13 @@ Run several on different ports (`--port 53002` and so on) for several outstation
 ### Tests
 
 - `npm test` in the `server` directory tests the server side of the protocol, including an end to end test against the simulated outstation (which needs `python3`).
-- `python3 -m unittest discover -s device/tests` tests the outstation side of the protocol and its firmware updates. If `micropython` is installed (`apt install micropython` on Ubuntu 24.04) it also runs that code, including the compiled firmware, on MicroPython itself - the desktop build, so it is still not a substitute for trying a real outstation. Those tests are skipped if it is not installed.
+- `python3 -m unittest discover -s device/tests` tests the outstation side of the protocol and its firmware updates. If a desktop build of MicroPython is available (`micropython` on the PATH, or the `MICROPYTHON` environment variable pointing at one) it also runs that code, including the compiled firmware, on MicroPython itself - which is still not a substitute for trying a real outstation. Those tests are skipped if there is not one. CI runs them on both 1.29, which the outstations run, and 1.22, which they were first built with.
 
 Both run on every pull request (the "Tests" workflow).
 
 ### Outstation firmware builds
 
-`python3 device/build_firmware.py <folder>` packages the firmware into a folder with a `manifest.json`. With `--compile` the Python is compiled to MicroPython bytecode (`.mpy`) using `mpy-cross`, which makes the firmware under half the size, quicker to start and lighter on memory. The release workflow does this.
+`python3 device/build_firmware.py <folder>` packages the firmware into a folder with a `manifest.json`. With `--compile` the Python is compiled to MicroPython bytecode (`.mpy`) using `mpy-cross` (`pip install mpy-cross==1.29.0.post2`), which makes the firmware under half the size, quicker to start and lighter on memory. The release workflow does this. The compiled files load on any MicroPython from 1.20 onwards, so they suit outstations on 1.29 and any still on 1.22.
 
 To have the server offer firmware when running it from source, build it into `server/firmware`: `python3 device/build_firmware.py server/firmware`.
 

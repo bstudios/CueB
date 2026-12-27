@@ -40,8 +40,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      # Must match the MicroPython on the outstations (device/W5500_EVB_PICO-...-v1.22.2.uf2)
-      - run: pip install mpy-cross==1.22.2
+      # The compiler from the MicroPython release on the outstations (device/W5500_EVB_PICO-...-v1.29.0.uf2)
+      - run: pip install mpy-cross==1.29.0.post2
       - run: python3 -m unittest discover -s device/tests
       - name: Compile and package
         env:

@@ -1,12 +1,18 @@
 # CueB outstation firmware
 
-The code that runs on an outstation: a Wiznet W5500-EVB-Pico running MicroPython 1.22.2. How outstations are used, their lights and settings, and how they talk to the server are described in the [main Readme](../Readme.md).
+The code that runs on an outstation: a Wiznet W5500-EVB-Pico running MicroPython 1.29.0. How outstations are used, their lights and settings, and how they talk to the server are described in the [main Readme](../Readme.md).
 
 > Some notes here sourced from [Workshopshed](https://community.element14.com/members-area/personalblogs/b/andy-clark-s-blog/posts/vscode-and-micropython-for-the-pi-pico)
 
-## Installing the firmware
+## Installing MicroPython
 
-Press and hold the BOOTSEL button on the Wiznet W5500-EVB-Pico, then plug into the USB port of your computer. The device will appear as a USB drive. Copy the [firmware file](https://micropython.org/download/W5500_EVB_PICO/) to the USB drive. The device will reboot and the firmware will be installed. If you then un-plug and replug the Pico Pi it reverts to programming mode.
+Outstations run MicroPython 1.29.0. The file for the board is in this folder: `W5500_EVB_PICO-20260824-v1.29.0.uf2` (from the [MicroPython downloads for this board](https://micropython.org/download/W5500_EVB_PICO/)).
+
+Press and hold the BOOTSEL button on the Wiznet W5500-EVB-Pico, then plug it into the USB port of your computer. It appears as a USB drive. Copy the `.uf2` file onto the drive; the board restarts by itself with MicroPython installed.
+
+MicroPython itself cannot be updated over the network - only the CueB code that runs on it can. A board that already has an older MicroPython (earlier outstations were built with 1.22.2) is updated in the same way. Its files are normally kept, but have the CueB code and its `device.json` to hand in case they need copying on again.
+
+Boards do not all have to be on the same MicroPython. The compiled CueB firmware loads on any release from 1.20 onwards, and is tested on both 1.22 and 1.29 - so a board still on 1.22.2 takes network updates like the rest, and can have MicroPython updated whenever it is next opened up.
 
 ## Installing the CueB code for the first time
 
@@ -40,11 +46,19 @@ Libraries are in the libs folder. You can copy them to the Pico using Thonny
 
 ## Working on the firmware
 
-- `python3 -m unittest discover -s device/tests` runs the tests of the protocol and the updater on a computer. With `micropython` and `mpy-cross` installed it also runs them on MicroPython itself (`tests/test_on_micropython.py`).
+- `python3 -m unittest discover -s device/tests` runs the tests of the protocol and the updater on a computer. With a desktop build of MicroPython and `mpy-cross` installed it also runs them on MicroPython itself (`tests/test_on_micropython.py`).
 - `python3 device/simulator.py` runs the protocol on a computer as a pretend outstation, for trying the server.
 - `python3 device/build_firmware.py <folder> --compile` builds what a release contains (see the main Readme).
 - Copy changed `.py` files to a Pico with Thonny to try them. If the Pico was set up from a release it holds compiled `.mpy` files: delete the matching `.mpy` when copying a `.py`, or MicroPython's choice between the two may not be the one you expect.
 - A change to `boot.py` cannot be sent out as a network update. Everything else can.
+
+### Moving to a newer MicroPython
+
+1. Put the new `.uf2` in this folder in place of the old one, and try it on one board on the bench: cues, the web page, and a network update.
+2. Change the version in `build_firmware.py` (`MICROPYTHON_VERSION` and `MPY_CROSS_PACKAGE`), and in `.github/workflows/test.yml` and `build.yml`.
+3. The tests then run the outstation code on that release (and still on 1.22, the oldest in use).
+
+Compiled firmware is in the ".mpy version 6" format, which has been the same since MicroPython 1.20. If a future MicroPython changes it, boards on the old and the new would need different builds: the manifest records the format and an outstation refuses an update it cannot load (rather than installing it and rolling back), so nothing breaks, but those boards would need MicroPython updating over USB before they could take further updates.
 
 ## Per-board files
 

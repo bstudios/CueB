@@ -13,21 +13,47 @@ concurrency:
 jobs:
   device:
     name: Outstation protocol
-    # Pinned, as this release of Ubuntu packages MicroPython 1.22 - the version the outstations run, and the
-    # only one that can load firmware compiled by mpy-cross 1.22. Move both together.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install MicroPython and its compiler
+      # The desktop build of the MicroPython release the outstations run (device/W5500_EVB_PICO-...-v1.29.0.uf2).
+      # When the boards move to another release, change the version here (three places), the uf2 in device/,
+      # and the mpy-cross version here, in build.yml and in device/build_firmware.py
+      - name: Cache MicroPython 1.29.0
+        id: micropython
+        uses: actions/cache@v4
+        with:
+          path: ~/micropython-bin
+          key: micropython-unix-v1.29.0-ubuntu-24.04
+      - name: Build MicroPython 1.29.0
+        if: steps.micropython.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -q
+          sudo apt-get install -y -q build-essential libffi-dev pkg-config
+          git clone --depth 1 --branch v1.29.0 https://github.com/micropython/micropython.git ~/micropython-src
+          make -C ~/micropython-src/mpy-cross -j4
+          make -C ~/micropython-src/ports/unix submodules
+          make -C ~/micropython-src/ports/unix -j4
+          mkdir -p ~/micropython-bin
+          cp ~/micropython-src/ports/unix/build-standard/micropython ~/micropython-bin/micropython
+      - name: Install the compiler, and the older MicroPython that Ubuntu packages
+        run: |
+          pip install mpy-cross==1.29.0.post2
+          sudo apt-get update -q
           sudo apt-get install -y -q micropython
-          pip install mpy-cross==1.22.2
+          ~/micropython-bin/micropython -c "import sys; print(sys.implementation)"
           micropython -c "import sys; print(sys.implementation)"
-      # Runs the tests on desktop Python, and (test_on_micropython.py) the outstation code on MicroPython itself
-      - run: python3 -m unittest discover -s device/tests -v
+      # The tests on desktop Python, and (test_on_micropython.py) the outstation code on MicroPython itself
+      - name: Tests, with the outstation code on MicroPython 1.29
+        run: MICROPYTHON="$HOME/micropython-bin/micropython" python3 -m unittest discover -s device/tests -v
         env:
           # Fail, rather than skip, if MicroPython is somehow not there
+          REQUIRE_MICROPYTHON: "1"
+      # Outstations that have not yet had MicroPython itself updated (which needs USB) still take network
+      # updates, so the same compiled firmware has to load on the release they were built with
+      - name: The outstation code on MicroPython 1.22
+        run: python3 -m unittest device/tests/test_on_micropython.py -v
+        env:
           REQUIRE_MICROPYTHON: "1"
   server:
     name: Server protocol

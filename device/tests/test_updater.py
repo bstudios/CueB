@@ -300,6 +300,23 @@ class UpdaterTests(unittest.TestCase):
             self.publish(NEW, manifest=manifest)
             self.assert_refused()
 
+    def test_firmware_compiled_for_a_different_micropython_is_refused(self):
+        entries = [{"path": p, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()} for p, d in NEW.items()]
+        original = updater.runtime_mpy_format
+        updater.runtime_mpy_format = lambda: 6
+        try:
+            self.publish(NEW, manifest={"version": "9.0.0", "mpy": 7, "files": entries})
+            before = self.pico_files()
+            with self.assertRaises(updater.UpdateError) as raised:
+                self.stage()
+            self.assertIn("different MicroPython", str(raised.exception))
+            self.assertEqual(self.pico_files(), before)
+            # The same format is accepted, as is firmware sent as source (no format given)
+            self.publish(NEW, manifest={"version": "9.0.0", "mpy": 6, "files": entries})
+            self.assertEqual(self.stage(), "9.0.0")
+        finally:
+            updater.runtime_mpy_format = original
+
     def test_same_version_is_not_reinstalled(self):
         before = self.pico_files()
         self.assertIsNone(self.stage(current_version="9.0.0"))

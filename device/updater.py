@@ -34,6 +34,15 @@ class UpdateError(Exception):
     pass
 
 
+def runtime_mpy_format():
+    # The compiled (.mpy) format this MicroPython loads, or None if that cannot be told (not running on MicroPython)
+    try:
+        import sys
+        return sys.implementation._mpy & 0xff
+    except AttributeError:
+        return None
+
+
 def _exists(path):
     try:
         os.stat(path)
@@ -155,6 +164,11 @@ async def stage(host, port, current_version):
         raise UpdateError("Firmware manifest is not valid")
     if version == current_version:
         return None
+    # Compiled firmware only loads on a MicroPython that uses the same .mpy format. Installing it anyway would
+    # only crash and roll back, so refuse now and say why
+    wanted = manifest.get("mpy")
+    if wanted is not None and runtime_mpy_format() is not None and wanted != runtime_mpy_format():
+        raise UpdateError("Firmware %s is compiled for a different MicroPython (format %s, this board loads %s)" % (version, wanted, runtime_mpy_format()))
     paths = []
     for entry in files:
         if not isinstance(entry, dict) or not is_safe_path(entry.get("path")) or not isinstance(entry.get("size"), int) or not isinstance(entry.get("sha256"), str):

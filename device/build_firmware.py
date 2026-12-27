@@ -7,7 +7,10 @@ that can be copied onto a new Pico over USB.
     python3 device/build_firmware.py out --compile --version 8.2.0
 
 --compile turns the Python into MicroPython bytecode (.mpy), which loads faster and uses less memory on the
-Pico. It needs `pip install mpy-cross==1.22.2` - the version must match the MicroPython on the boards.
+Pico. It needs `pip install mpy-cross==1.29.0.post2`, the compiler from the MicroPython release the boards run.
+Compiled files are in the ".mpy version 6" format, which every MicroPython from 1.20 onwards loads, so they do
+not have to be rebuilt for a board on a different 1.2x release. The manifest records the format, and an
+outstation refuses an update in a format it cannot load.
 main.py and boot.py are always left as source, as MicroPython only runs those two by name.
 
 The folder contains manifest.json, which lists every file an update installs with its size and SHA-256.
@@ -24,8 +27,9 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# The MicroPython release the boards run (device/W5500_EVB_PICO-...-v1.22.2.uf2)
-MICROPYTHON_VERSION = "1.22.2"
+# The MicroPython release the boards run (device/W5500_EVB_PICO-...-v1.29.0.uf2), and the mpy-cross package for it
+MICROPYTHON_VERSION = "1.29.0"
+MPY_CROSS_PACKAGE = "mpy-cross==1.29.0.post2"
 # Installed by an update
 SOURCES = ["main.py", "app.py", "protocol.py", "updater.py", "configStore.py"]
 SOURCE_DIRS = ["libs", "assets"]
@@ -67,8 +71,13 @@ def main():
             compiler = subprocess.run([sys.executable, "-m", "mpy_cross", "--version"], capture_output=True, text=True).stdout
         except OSError:
             compiler = ""
-        if "MicroPython v" + MICROPYTHON_VERSION not in compiler:
-            sys.exit("--compile needs mpy-cross %s: pip install mpy-cross==%s" % (MICROPYTHON_VERSION, MICROPYTHON_VERSION))
+        format_match = re.search(r"emitting mpy v(\d+)\.(\d+)", compiler)
+        if "MicroPython v" + MICROPYTHON_VERSION not in compiler or not format_match:
+            sys.exit("--compile needs mpy-cross %s: pip install %s" % (MICROPYTHON_VERSION, MPY_CROSS_PACKAGE))
+        mpy_format = int(format_match.group(1))
+
+    else:
+        mpy_format = None
 
     output = os.path.abspath(options.output)
     if os.path.exists(output):
@@ -106,8 +115,12 @@ def main():
         "version": version,
         "compiled": bool(options.compile),
         "micropython": MICROPYTHON_VERSION,
+        # The .mpy format the compiled files are in (absent for source, which any MicroPython can run)
+        "mpy": mpy_format,
         "files": manifest_files,
     }
+    if mpy_format is None:
+        del manifest["mpy"]
     with open(os.path.join(output, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=2)
         f.write("\n")
