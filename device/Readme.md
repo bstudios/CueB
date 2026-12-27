@@ -1,3 +1,6 @@
+# CueB outstation firmware
+
+The code that runs on an outstation: a Wiznet W5500-EVB-Pico running MicroPython 1.22.2. How outstations are used, their lights and settings, and how they talk to the server are described in the [main Readme](../Readme.md).
 
 > Some notes here sourced from [Workshopshed](https://community.element14.com/members-area/personalblogs/b/andy-clark-s-blog/posts/vscode-and-micropython-for-the-pi-pico)
 
@@ -34,6 +37,26 @@ Libraries are in the libs folder. You can copy them to the Pico using Thonny
 - `protocol.py` - the conversation with the server. It has no hardware dependencies, so it is also what the tests and simulator run
 - `configStore.py` - settings
 - `simulator.py` and `tests/` - only used on a computer, they do not need copying to the Pico
+
+## Working on the firmware
+
+- `python3 -m unittest discover -s device/tests` runs the tests of the protocol and the updater on a computer.
+- `python3 device/simulator.py` runs the protocol on a computer as a pretend outstation, for trying the server.
+- `python3 device/build_firmware.py <folder> --compile` builds what a release contains (see the main Readme).
+- Copy changed `.py` files to a Pico with Thonny to try them. If the Pico was set up from a release it holds compiled `.mpy` files: delete the matching `.mpy` when copying a `.py`, or MicroPython's choice between the two may not be the one you expect.
+- A change to `boot.py` cannot be sent out as a network update. Everything else can.
+
+## Per-board files
+
+These are created on each Pico and are never replaced by an update:
+
+| File                 | What it holds                                                                   |
+| -------------------- | ------------------------------------------------------------------------------- |
+| `device.json`        | Serial number and, optionally, MAC address                                      |
+| `config.json`        | Settings made on the outstation's web page                                      |
+| `crash.log`          | The error from the last crash, if there has been one                            |
+| `update-result.json` | Whether the last firmware update worked                                         |
+| `update.json`, `update/`, `backup/` | Present only while an update is part way through                 |
 
 ## Watchdog
 
