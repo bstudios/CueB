@@ -170,14 +170,19 @@ describe("OutstationManager", () => {
     expect(sets()).toHaveLength(1);
   });
 
-  it("cancels a pending cue when asked for the state the outstation is already in", () => {
+  it("replaces a pending cue when asked for the state the outstation last reported", () => {
     const { manager, status, sets } = setup();
     manager.addDevice(1, IP, PORT);
     status({ state: 1 });
     manager.setState(1, 5);
+    // The go may already have landed, so the reset is sent rather than assumed
     manager.setState(1, 1);
+    expect(sets().map((message) => message.args[2])).toEqual([5, 1]);
+    expect(manager.getStatuses()[1].pending).toBe(1);
+    // The go is no longer resent, and the outstation confirming the reset settles it
+    status({ state: 1, session: manager.session, seq: 2 });
     vi.advanceTimersByTime(5000);
-    expect(sets()).toHaveLength(1);
+    expect(sets().filter((message) => message.args[2] === 5)).toHaveLength(1);
     expect(manager.getStatuses()[1]).toMatchObject({ pending: null, failed: null });
   });
 
@@ -387,6 +392,50 @@ describe("OutstationManager", () => {
     ]);
     // Outside of a scan, strangers are ignored
     expect(() => status({ uid: "uid-other", ip: "10.0.0.32" })).not.toThrow();
+  });
+
+  it("scans on the default port and on every port a project outstation uses", () => {
+    const { manager, sent } = setup();
+    manager.addDevice(1, IP, 53001);
+    manager.addDevice(2, "10.0.0.21", 53005);
+    manager.addDevice(3, "10.0.0.22", 53005);
+    sent.length = 0;
+    manager.discover(1500);
+    const ports = sent
+      .filter((message) => message.address === "/cueb/discover")
+      .map((message) => message.port);
+    // One packet per port for each network this computer is on
+    expect(new Set(ports)).toEqual(ports.length > 0 ? new Set([53001, 53005]) : new Set());
+    expect(ports.filter((port) => port === 53005).length).toBe(ports.filter((port) => port === 53001).length);
+    vi.advanceTimersByTime(1500);
+  });
+
+  it("sends a reset pressed while another cue is still on its way", () => {
+    const { manager, status, sets } = setup();
+    manager.addDevice(1, IP, PORT);
+    status({ state: 1 });
+    manager.setState(1, 2);
+    expect(sets()).toHaveLength(1);
+    // The outstation may already have applied the standby, even though it still reports 1 here
+    manager.setState(1, 1);
+    expect(sets()).toHaveLength(2);
+    expect(sets()[1].args.slice(1, 3)).toEqual([2, 1]);
+    expect(manager.getStatuses()[1].pending).toBe(1);
+  });
+
+  it("keeps what it knows about a device that is added again unchanged", () => {
+    const { manager, status, sets } = setup();
+    manager.addDevice(1, IP, PORT);
+    status({ uid: "uid-a", state: 1 });
+    manager.setState(1, 2);
+    manager.addDevice(1, IP, PORT, "uid-a");
+    expect(manager.getStatuses()[1]).toMatchObject({ state: 1, pending: 2 });
+    // The cue is still being resent
+    vi.advanceTimersByTime(50);
+    expect(sets().length).toBeGreaterThan(1);
+    // A new address starts again from offline
+    manager.addDevice(1, "10.0.0.99", PORT, "uid-a");
+    expect(manager.getStatuses()[1]).toMatchObject({ state: false, pending: null });
   });
 
   it("ignores packets that are not valid status messages", () => {

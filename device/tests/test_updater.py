@@ -12,9 +12,11 @@ import json
 import os
 import runpy
 import shutil
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 DEVICE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -247,6 +249,37 @@ class UpdaterTests(unittest.TestCase):
         with self.assertRaises(Exception):
             asyncio.run(updater.stage("127.0.0.1", 9, "8.1.0"))
         self.assertEqual(self.pico_files(), before)
+
+    def test_a_server_that_stops_answering_does_not_hold_up_the_outstation(self):
+        # A server that accepts the connection and then says nothing
+        silent = socket.socket()
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(1)
+        ticks = []
+
+        async def rest_of_the_outstation():
+            while True:
+                ticks.append(time.monotonic())
+                await asyncio.sleep(0.01)
+
+        async def run():
+            other = asyncio.ensure_future(rest_of_the_outstation())
+            try:
+                with self.assertRaises(updater.UpdateError):
+                    await updater.stage("127.0.0.1", silent.getsockname()[1], "8.1.0")
+            finally:
+                other.cancel()
+
+        original = updater.IO_TIMEOUT_S
+        updater.IO_TIMEOUT_S = 0.3
+        try:
+            asyncio.run(run())
+        finally:
+            updater.IO_TIMEOUT_S = original
+            silent.close()
+        # Everything else kept running throughout: no gap anywhere near as long as the wait for the server
+        self.assertGreater(len(ticks), 10)
+        self.assertLess(max(b - a for a, b in zip(ticks, ticks[1:])), 0.15)
 
     def test_manifest_cannot_write_protected_or_outside_files(self):
         for bad in ("boot.py", "config.json", "device.json", "update.json", "../outside.py", "/etc/passwd",
