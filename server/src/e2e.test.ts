@@ -62,12 +62,11 @@ describe("server and outstation together", () => {
 
   it("finds the outstation with a scan", async () => {
     manager.defaultDevicePort = DEVICE_PORT;
-    // The scan broadcasts on real networks; make sure loopback is covered too for machines with no network
+    // The scan broadcasts on real networks, which the simulator (listening on loopback only) may not hear - so this checks that a scan completes cleanly rather than what it finds
     const found = await Promise.race([
       manager.discover(1000),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 3000)),
     ]);
-    // A machine with no broadcast capable network finds nothing, which is fine
     for (const device of found) {
       if (device.uid === "e2e-device") expect(device.port).toBe(DEVICE_PORT);
     }

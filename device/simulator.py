@@ -6,8 +6,10 @@ It runs the real protocol code (protocol.py) over real UDP.
     python3 device/simulator.py --port 53002 --uid sim2
     python3 device/simulator.py --auto-ack      # acknowledges standby after a second
 
-Add it to the server with the IP address of this computer (127.0.0.1 if the
-server is on the same machine) and the port given here.
+Add it to the server as a device with IP address 127.0.0.1 and the port given
+here. It only listens to this computer unless told otherwise: to reach it from
+a server on another computer (or to have it found by "Scan Network"), give
+--host the address of the network interface to listen on.
 
 While it is running, type a letter then Enter:  s = press standby, p = panic, q = quit
 """
@@ -35,6 +37,7 @@ STATE_NAMES = ["Error", "Ready", "Standby (flashing)", "Standby (acknowledged)",
 def main():
     parser = argparse.ArgumentParser(description="Simulated CueB outstation")
     parser.add_argument("--port", type=int, default=53001, help="UDP port to listen on")
+    parser.add_argument("--host", default="127.0.0.1", help="address to listen on (default: this computer only)")
     parser.add_argument("--uid", default=None, help="unique id to report")
     parser.add_argument("--auto-off", type=float, default=3.0, help="seconds before go clears itself (0 = never)")
     parser.add_argument("--auto-ack", action="store_true", help="acknowledge standby automatically after a second")
@@ -43,7 +46,7 @@ def main():
     options = parser.parse_args()
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("0.0.0.0", options.port))
+    sock.bind((options.host, options.port))
     timers = {}
 
     def log(*parts):
@@ -70,7 +73,7 @@ def main():
     proto = Protocol(options.uid or "sim%d" % options.port, "simulator", random.getrandbits(30),
                      send, apply_state, lambda: int(time.monotonic() * 1000), lambda a, b: a - b)
     proto.local_change(1)
-    log("Simulated outstation", proto.uid, "listening on UDP port", options.port)
+    log("Simulated outstation", proto.uid, "listening on", options.host, "UDP port", options.port)
 
     watch = [sock]
     if sys.stdin is not None and sys.stdin.isatty():

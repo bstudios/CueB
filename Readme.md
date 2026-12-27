@@ -104,7 +104,7 @@ sequenceDiagram
 
 ### Trying it without hardware
 
-`python3 device/simulator.py` runs the real outstation protocol code on a computer - add it to the server as a device with the IP address of that computer. See the top of the file for options.
+`python3 device/simulator.py` runs the real outstation protocol code on the same computer as the server - add it to the server as a device with the IP address 127.0.0.1. See the top of the file for options.
 
 ### Outstation status lights
 
