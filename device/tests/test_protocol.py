@@ -158,6 +158,29 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(h.last_status()["to"], ("10.0.0.9", 4000))
         self.assertIsNone(h.proto.server)
 
+    def test_update_and_reboot_requests_are_passed_on(self):
+        h = Harness()
+        self.assertTrue(h.proto.on_message("/cueb/update", (8080,), SERVER))
+        self.assertTrue(h.proto.on_message("/cueb/reboot", (SESSION,), SERVER))
+        updates, reboots = [], []
+        h.proto.on_update_request = lambda ip, port: updates.append((ip, port))
+        h.proto.on_reboot_request = lambda: reboots.append(True)
+        h.proto.on_message("/cueb/update", (8080,), SERVER)
+        h.proto.on_message("/cueb/reboot", (SESSION,), SERVER)
+        self.assertEqual(updates, [(SERVER, 8080)])
+        self.assertEqual(reboots, [True])
+
+    def test_counts_what_happened(self):
+        h = Harness()
+        h.ping()
+        h.set(1, 2)
+        h.set(1, 2)
+        h.proto.local_change(3)
+        h.advance(100)
+        h.proto.on_message("/nonsense", (), SERVER)
+        self.assertEqual(h.proto.stats, {"cuesApplied": 1, "cuesRepeated": 1, "localChanges": 1,
+                                         "retransmits": 2, "pings": 1, "ignoredMessages": 1})
+
     def test_accepts_floats_and_rejects_rubbish(self):
         h = Harness()
         self.assertTrue(h.proto.on_message("/cueb/set", (float(SESSION), 1.0, 2.0, float(PORT)), SERVER))

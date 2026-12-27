@@ -22,7 +22,7 @@ jobs:
           name: client-dist
           path: ./client-dist
       - name: Upload as pages artifact 
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-pages-artifact@v3
         with:
           path: ./client-dist
   deployToPages:
@@ -37,4 +37,4 @@ jobs:
       url: ${{ steps.uploadToPages.outputs.page_url }}
     steps:
       - name: Deploy to GitHub Pages
-        uses: actions/deploy-pages@v1
+        uses: actions/deploy-pages@v4

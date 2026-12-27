@@ -5,6 +5,8 @@ import {
   CUE_RESEND_AT_MS,
   FAILED_DISPLAY_MS,
   OutstationManager,
+  UPDATE_FAILED_DISPLAY_MS,
+  UPDATE_TIMEOUT_MS,
 } from "./osc";
 
 const SERVER_PORT = 53100;
@@ -291,6 +293,84 @@ describe("OutstationManager", () => {
     expect(manager.getStatuses()[1].failed).toBe(2);
     vi.advanceTimersByTime(FAILED_DISPLAY_MS);
     expect(manager.getStatuses()[1].failed).toBeNull();
+  });
+
+  it("tracks a firmware update until the outstation reports the new version", () => {
+    const { manager, status, sent } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    manager.requestUpdate(1, 8080, "9.0.0");
+    manager.requestUpdate(1, 8080, "9.0.0");
+    vi.advanceTimersByTime(600);
+    const requests = sent.filter((message) => message.address === "/cueb/update");
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({ args: [8080], ip: IP, port: PORT });
+    expect(manager.getStatuses()[1].update).toBe("updating");
+    // It drops offline while it restarts, then comes back on the new version
+    vi.advanceTimersByTime(20000);
+    expect(manager.getStatuses()[1]).toMatchObject({ state: false, update: "updating" });
+    manager.receive(
+      encodeOsc("/cueb/status", ["uid-a", 78, 1, 1, 0, 0, 1, "9.0.0"]),
+      { address: IP, port: PORT }
+    );
+    expect(manager.getStatuses()[1]).toMatchObject({ firmware: "9.0.0", update: null });
+    vi.advanceTimersByTime(UPDATE_TIMEOUT_MS);
+    expect(manager.getStatuses()[1].update).toBeNull();
+  });
+
+  it("reports a firmware update that never completes as failed", () => {
+    const { manager, status } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    manager.requestUpdate(1, 8080, "9.0.0");
+    vi.advanceTimersByTime(UPDATE_TIMEOUT_MS - 1);
+    expect(manager.getStatuses()[1].update).toBe("updating");
+    vi.advanceTimersByTime(1);
+    expect(manager.getStatuses()[1].update).toBe("failed");
+    vi.advanceTimersByTime(UPDATE_FAILED_DISPLAY_MS);
+    expect(manager.getStatuses()[1].update).toBeNull();
+  });
+
+  it("reports a failed update as soon as the outstation returns on its old firmware", () => {
+    const { manager, status } = setup();
+    manager.addDevice(1, IP, PORT);
+    status();
+    manager.requestUpdate(1, 8080, "9.0.0");
+    // Still downloading: same boot, old version
+    status();
+    expect(manager.getStatuses()[1].update).toBe("updating");
+    // Restarted (new boot id) but still reporting the old version: it rolled back
+    manager.receive(
+      encodeOsc("/cueb/status", ["uid-a", 79, 1, 1, 0, 0, 1, "8.1.0"]),
+      { address: IP, port: PORT }
+    );
+    expect(manager.getStatuses()[1].update).toBe("failed");
+    // It can be tried again
+    manager.requestUpdate(1, 8080, "9.0.0");
+    expect(manager.getStatuses()[1].update).toBe("updating");
+  });
+
+  it("asks an outstation to restart", () => {
+    const { manager, sent } = setup();
+    manager.addDevice(1, IP, PORT);
+    manager.requestReboot(1);
+    expect(sent.filter((message) => message.address === "/cueb/reboot")).toEqual([
+      { address: "/cueb/reboot", args: [manager.session], ip: IP, port: PORT },
+    ]);
+    expect(() => manager.requestReboot(9)).toThrow();
+  });
+
+  it("only updates an outstation that is connected and idle", () => {
+    const { manager, status, sent } = setup();
+    manager.addDevice(1, IP, PORT);
+    expect(() => manager.requestUpdate(1, 8080, "9.0.0")).toThrow();
+    status({ state: 2 });
+    expect(() => manager.requestUpdate(1, 8080, "9.0.0")).toThrow();
+    expect(() => manager.requestUpdate(7, 8080, "9.0.0")).toThrow();
+    status({ state: 1 });
+    manager.requestUpdate(1, 8080, "8.1.0");
+    expect(sent.filter((message) => message.address === "/cueb/update")).toHaveLength(0);
+    expect(manager.getStatuses()[1].update).toBeNull();
   });
 
   it("finds outstations that are not in the project", async () => {

@@ -92,4 +92,5 @@ typings/
 out/
 
 /sqlite.db
-public/
+public/firmware/
+dist/

@@ -34,6 +34,10 @@ export const CUE_RESEND_AT_MS = [15, 40, 100, 200, 400, 800, 1600];
 export const CUE_EXPIRE_AFTER_MS = 2000;
 /** How long a failed cue is reported to clients for */
 export const FAILED_DISPLAY_MS = 6000;
+/** How long an outstation has to download new firmware, restart and report the new version */
+export const UPDATE_TIMEOUT_MS = 120000;
+/** How long a failed firmware update is reported to clients for */
+export const UPDATE_FAILED_DISPLAY_MS = 60000;
 const TICK_MS = 100;
 
 export const STATE_MIN = 1;
@@ -47,6 +51,8 @@ export type DeviceStatus = {
   /** The state of a cue that could not be delivered */
   failed: number | null;
   firmware: string | null;
+  /** Progress of a firmware update that this server asked for */
+  update: "updating" | "failed" | null;
 };
 export type DeviceStatuses = { [deviceId: number]: DeviceStatus };
 export type DiscoveredDevice = {
@@ -88,6 +94,15 @@ type Device = {
   cue: Cue | null;
   failed: number | null;
   failedTimer?: NodeJS.Timeout;
+  /** The boot id the outstation last reported, which changes each time it restarts */
+  bootId: number | null;
+  update: {
+    target: string;
+    failed: boolean;
+    timer: NodeJS.Timeout;
+    /** The boot id when the update was asked for */
+    bootId: number | null;
+  } | null;
 };
 
 /** The broadcast address of every network this computer is connected to */
@@ -176,6 +191,8 @@ export class OutstationManager extends EventEmitter {
       nextPingAt: 0,
       cue: null,
       failed: null,
+      bootId: null,
+      update: null,
     });
     this.tick();
     this.emit("status");
@@ -186,6 +203,7 @@ export class OutstationManager extends EventEmitter {
     if (!device) return;
     this.clearCue(device);
     clearTimeout(device.failedTimer);
+    clearTimeout(device.update?.timer);
     this.devices.delete(id);
     this.emit("status");
   }
@@ -198,6 +216,12 @@ export class OutstationManager extends EventEmitter {
         pending: device.cue?.state ?? null,
         failed: device.failed,
         firmware: device.firmware,
+        update:
+          device.update === null
+            ? null
+            : device.update.failed
+            ? "failed"
+            : "updating",
       };
     }
     return statuses;
@@ -237,6 +261,65 @@ export class OutstationManager extends EventEmitter {
       this.scheduleCue(device, cue);
     }
     this.emit("status");
+  }
+
+  /**
+   * Ask an outstation to update itself to the firmware served by our web server on httpPort.
+   * Returns straight away - progress is reported through the "status" event: "updating" until the
+   * outstation reports the target version, or "failed" if it has not done so in UPDATE_TIMEOUT_MS.
+   */
+  requestUpdate(id: number, httpPort: number, targetVersion: string) {
+    const device = this.devices.get(id);
+    if (!device) throw new Error("Device does not exist");
+    if (device.update !== null && !device.update.failed) return;
+    // The outstation refuses to update unless it is idle, so that an update cannot interrupt a cue
+    if (device.state !== 1 || device.cue !== null)
+      throw new Error(
+        "An outstation can only be updated while it is connected and idle"
+      );
+    if (device.firmware === targetVersion) return;
+    clearTimeout(device.update?.timer);
+    const update: NonNullable<Device["update"]> = {
+      target: targetVersion,
+      failed: false,
+      bootId: device.bootId,
+      timer: setTimeout(
+        () => this.failUpdate(device, update),
+        UPDATE_TIMEOUT_MS
+      ),
+    };
+    device.update = update;
+    this.send(device, "/cueb/update", [httpPort]);
+    // Sent twice in case the first is lost - the outstation ignores a request while it is already updating
+    setTimeout(() => {
+      if (device.update === update && !update.failed)
+        this.send(device, "/cueb/update", [httpPort]);
+    }, 500);
+    this.emit("status");
+  }
+
+  private failUpdate(device: Device, update: NonNullable<Device["update"]>) {
+    if (device.update !== update || update.failed) return;
+    console.log("Firmware update was not completed", device.id);
+    clearTimeout(update.timer);
+    update.failed = true;
+    update.timer = setTimeout(() => {
+      if (device.update === update) device.update = null;
+      this.emit("status");
+    }, UPDATE_FAILED_DISPLAY_MS);
+    this.emit("status");
+  }
+
+  /** Ask an outstation to restart. It will drop offline for a few seconds. */
+  requestReboot(id: number) {
+    const device = this.devices.get(id);
+    if (!device) throw new Error("Device does not exist");
+    this.send(device, "/cueb/reboot", [this.session]);
+  }
+
+  /** Where an outstation was last heard from, for fetching diagnostics from its web interface */
+  getDeviceAddress(id: number) {
+    return this.devices.get(id)?.ip ?? null;
   }
 
   /**
@@ -325,6 +408,22 @@ export class OutstationManager extends EventEmitter {
       this.clearCue(device);
       changed = true;
     }
+    if (device.update !== null && !device.update.failed) {
+      if (fw === device.update.target) {
+        // The outstation is back, running the firmware we asked it to install
+        clearTimeout(device.update.timer);
+        device.update = null;
+        changed = true;
+      } else if (
+        device.update.bootId !== null &&
+        boot !== device.update.bootId
+      ) {
+        // It has restarted and is still not on the new firmware. New firmware is installed before anything
+        // else runs, so either it never downloaded it or it tried it and went back to the old one
+        this.failUpdate(device, device.update);
+      }
+    }
+    device.bootId = boot;
     if (needAck) {
       // The outstation changed state by itself and wants to know that we have seen it
       this.send(device, "/cueb/ack", [boot, version]);

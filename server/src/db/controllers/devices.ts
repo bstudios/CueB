@@ -130,3 +130,51 @@ export const syncDevice = async (id: number) => {
   );
   return true;
 };
+
+const diagnosticsSchema = z.object({
+  version: z.string().optional(),
+  serial: z.string().optional(),
+  uid: z.string().optional(),
+  stateString: z.string().optional(),
+  serverConnected: z.boolean().optional(),
+  cpuTempDegrees: z.number().optional(),
+  uptimeSeconds: z.number().optional(),
+  resetCause: z.string().optional(),
+  lastCrash: z.string().nullable().optional(),
+  lastUpdate: z
+    .object({
+      ok: z.boolean(),
+      version: z.string().nullable().optional(),
+      message: z.string().optional(),
+    })
+    .nullable()
+    .optional(),
+  stats: z.record(z.number().nullable()).optional(),
+  network: z.record(z.string()).optional(),
+  os: z.string().optional(),
+});
+export type DeviceDiagnostics = z.infer<typeof diagnosticsSchema>;
+
+/**
+ * Fetch the diagnostics an outstation publishes on its own web interface (uptime, why it last restarted,
+ * counters, its crash log and the result of its last firmware update).
+ */
+export const getDeviceDiagnostics = async (
+  id: number
+): Promise<DeviceDiagnostics> => {
+  const ip = OSC.getDeviceAddress(id);
+  if (ip === null) throw new Error("Device does not exist");
+  let response;
+  try {
+    response = await fetch(`http://${ip}:80/about.json`, {
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch (err) {
+    throw new Error("Could not reach the outstation's web interface");
+  }
+  if (!response.ok) throw new Error("Outstation returned an error");
+  const parsed = diagnosticsSchema.safeParse(await response.json());
+  if (!parsed.success)
+    throw new Error("Could not understand the outstation's diagnostics");
+  return parsed.data;
+};

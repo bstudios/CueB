@@ -46,6 +46,8 @@ Each individual outstation is responsible for managing its own state. Outstation
 | `/cueb/set`      | Server → Outstation | `session`, `seq`, `state`, `replyPort`                                  |
 | `/cueb/ack`      | Server → Outstation | `bootId`, `version`                                                     |
 | `/cueb/discover` | Server → Broadcast  | `replyPort`                                                             |
+| `/cueb/update`   | Server → Outstation | `httpPort`                                                              |
+| `/cueb/reboot`   | Server → Outstation | `session`                                                               |
 | `/cueb/status`   | Outstation → Server | `uid`, `bootId`, `version`, `state`, `session`, `seq`, `needAck`, `firmware` |
 
 - `session` is a random number the server picks each time it starts, and `seq` increases with every cue it sends. An outstation applies a `/cueb/set` only if the session is different to the last one it applied, or the `seq` is higher.
@@ -101,6 +103,44 @@ sequenceDiagram
 ### Finding outstations
 
 "Scan Network" sends one `/cueb/discover` to the broadcast address of each network the server is connected to (on port 53001). Every outstation that hears it replies directly to the server with its `/cueb/status`.
+
+### Firmware updates over the network
+
+Each version of the server carries the outstation firmware that matches it. When an outstation reports a different version, the Devices page offers to update it (and the Operate page mentions it). Updating takes under a minute per outstation, during which it restarts - so not during a show. An outstation only accepts an update while it is idle.
+
+```mermaid
+sequenceDiagram
+  participant Server
+  participant Outstation
+  Server->>Outstation: /cueb/update (httpPort)
+  Outstation->>Server: GET /firmware/manifest.json
+  loop Each file in the manifest
+    Outstation->>Server: GET /firmware/files/...
+    Note right of Outstation: Checked against the size and SHA-256 in the manifest
+  end
+  Note right of Outstation: Restarts. boot.py keeps the old files and swaps in the new ones
+  Server->>Outstation: /cueb/ping
+  Outstation->>Server: /cueb/status (new firmware version)
+  Note right of Outstation: Heard from a server: update confirmed, old files deleted
+```
+
+The update is built so that a bad one cannot leave an outstation needing a USB cable:
+
+- Nothing on the outstation is changed until every file has been downloaded and verified.
+- The old firmware is kept until the new firmware has started and heard from a server. If it crashes, hangs (the watchdog restarts it) or cannot reach a server within 3 minutes, the old firmware is put back on the next boot and the Devices page shows the update as failed.
+- Losing power at any point during the swap, or the roll back, is recovered from on the next boot.
+- `boot.py`, which does the swap and the roll back, is never replaced by an update. Neither are `config.json` (settings) or `device.json` (serial number and MAC address of that board).
+
+Anyone on the network who can reach an outstation can ask it to update from their own computer, in the same way that they can already send it cues - there is no authentication. Updates can be refused on an outstation with the "Allow the server to update this device's firmware" setting on its settings page.
+
+The first installation of firmware 8.1.0 or later has to be done over USB, as earlier firmware does not know how to update itself.
+
+### Diagnostics
+
+The menu on each device in the Devices page has:
+
+- **Diagnostics** - how long the outstation has been running, why it last restarted (power on or watchdog), its temperature, the result of its last firmware update, counters (cues applied, repeats, retransmissions, failed sends) and the log of its last crash. The same information is on the outstation's own web page under "Information".
+- **Restart** - restarts the outstation.
 
 ### Trying it without hardware
 
@@ -182,12 +222,29 @@ The key file in the server code is `osc.ts` which handles all the OSC communicat
 - `postcss` - CSS processing
 - `vite` (v5.1.0) - Build tool
 
-### Updating
+### Releasing
 
-- Bump package.json version for client & server
-- Commit to gen2 branch and push
-- Create and publish a new release
-- (Github action will add files to release)
+1. Create and publish a release on GitHub with a tag of the form `v8.2.0`.
+2. The "Build and Release" workflow builds everything with that version number (there is no need to edit the version in any file) and attaches the downloads to the release:
+   - `CueB-mac-apple-silicon.zip`, `CueB-mac-intel.zip`, `CueB-windows.zip` and `CueB-linux.deb` - the server app, each including the web interface and the outstation firmware
+   - `cueb-outstation-firmware.zip` - the outstation firmware on its own, for installing over USB
+
+The file names do not change between releases, so these always download the latest:
+
+- [Mac (Apple silicon)](https://github.com/bstudios/CueB/releases/latest/download/CueB-mac-apple-silicon.zip)
+- [Mac (Intel)](https://github.com/bstudios/CueB/releases/latest/download/CueB-mac-intel.zip)
+- [Windows](https://github.com/bstudios/CueB/releases/latest/download/CueB-windows.zip)
+- [Outstation firmware](https://github.com/bstudios/CueB/releases/latest/download/cueb-outstation-firmware.zip)
+
+The apps are not signed with an Apple or Microsoft certificate. On a Mac, the first time the app is opened it has to be approved: right click the app and choose Open (or, on recent versions of macOS, try to open it and then use System Settings > Privacy & Security > Open Anyway). Windows shows a "Windows protected your PC" prompt - choose More info, then Run anyway.
+
+The same workflow runs on every pull request and push without publishing anything, and the builds can be downloaded from the workflow run's page.
+
+### Outstation firmware builds
+
+`python3 device/build_firmware.py <folder>` packages the firmware into a folder with a `manifest.json`. With `--compile` the Python is compiled to MicroPython bytecode (`.mpy`) using `mpy-cross`, which makes the firmware under half the size, quicker to start and lighter on memory. The release workflow does this.
+
+To have the server offer firmware when running it from source, build it into `server/firmware`: `python3 device/build_firmware.py server/firmware`.
 
 
 ## Tracking deployed outstations

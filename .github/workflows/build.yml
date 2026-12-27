@@ -1,0 +1,136 @@
+name: Build and Release
+
+# On every pull request and push this builds the outstation firmware and the apps, to prove they still build
+# (the results can be downloaded from the run's summary page for 20 days).
+#
+# Publishing a release on GitHub does the same, stamps everything with the version from the release's tag
+# (v8.2.0 -> 8.2.0), and attaches the downloads to the release:
+#   CueB-mac-apple-silicon.zip, CueB-mac-intel.zip, CueB-windows.zip, CueB-linux.deb
+#   cueb-outstation-firmware.zip
+# The names do not include the version, so https://github.com/bstudios/CueB/releases/latest/download/<name>
+# always points at the newest one.
+
+on:
+  pull_request:
+    branches: ["Gen2"]
+  push:
+    branches: ["Gen2"]
+  release:
+    types: ["published"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  client:
+    name: Client
+    uses: ./.github/workflows/build-client.yml
+
+  firmware:
+    name: Outstation firmware
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Must match the MicroPython on the outstations (device/W5500_EVB_PICO-...-v1.22.2.uf2)
+      - run: pip install mpy-cross==1.22.2
+      - run: python3 -m unittest discover -s device/tests
+      - name: Compile and package
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if [ -n "$TAG" ]; then
+            python3 device/build_firmware.py firmware --compile --version "${TAG#v}"
+          else
+            python3 device/build_firmware.py firmware --compile
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: ./firmware
+          retention-days: 20
+          if-no-files-found: error
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          (cd firmware && zip -r ../cueb-outstation-firmware.zip .)
+          gh release upload "$TAG" cueb-outstation-firmware.zip --clobber --repo "$GITHUB_REPOSITORY"
+
+  package:
+    name: App (${{ matrix.name }})
+    needs: [client, firmware]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: ./server
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, arch: arm64, name: mac-apple-silicon }
+          - { os: macos-latest, arch: x64, name: mac-intel }
+          - { os: windows-latest, arch: x64, name: windows }
+          - { os: ubuntu-latest, arch: x64, name: linux }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: "server/package-lock.json"
+      # The database module is compiled for Electron, and the tool that does it needs a Python older than 3.12
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - if: runner.os == 'Windows'
+        uses: microsoft/setup-msbuild@v2
+      - run: npm ci
+      - name: Use the version from the release tag
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: npm version --no-git-tag-version --allow-same-version "${TAG#v}"
+      - name: Add the web interface
+        uses: actions/download-artifact@v4
+        with:
+          name: client-dist
+          path: ./server/public
+      - name: Add the outstation firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: firmware
+          path: ./server/firmware
+      - run: npm run make -- --arch=${{ matrix.arch }}
+      - name: Name the download
+        run: |
+          mkdir -p dist
+          file=$(find out/make -type f \( -name '*.zip' -o -name '*.deb' \) | head -n 1)
+          if [ -z "$file" ]; then echo "Nothing was built"; exit 1; fi
+          cp "$file" "dist/CueB-${{ matrix.name }}.${file##*.}"
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CueB-${{ matrix.name }}
+          path: ./server/dist/*
+          retention-days: 20
+          if-no-files-found: error
+      - name: Attach to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

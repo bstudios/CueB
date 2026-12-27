@@ -2,6 +2,7 @@ import { initTRPC } from "@trpc/server";
 import type { CreateHTTPContextOptions } from "@trpc/server/adapters/standalone";
 import { createHTTPHandler } from "@trpc/server/adapters/standalone";
 import { createServer } from "http";
+import type { AddressInfo } from "net";
 import type { CreateWSSContextFnOptions } from "@trpc/server/adapters/ws";
 import { applyWSSHandler } from "@trpc/server/adapters/ws";
 import { observable } from "@trpc/server/observable";
@@ -16,11 +17,13 @@ import {
   DevicesList,
   createDevice,
   deleteDevice,
+  getDeviceDiagnostics,
   getDevices,
   syncDevice,
 } from "./db/controllers/devices";
 import { DeviceStatuses, OSC, STATE_MAX, STATE_MIN } from "./osc";
 import { mimeTypes } from "./utils/mimeTypes";
+import { getFirmware, readFirmwareFile } from "./firmware";
 
 function createContext(
   _opts: CreateHTTPContextOptions | CreateWSSContextFnOptions
@@ -43,6 +46,8 @@ const connectionStatusRouter = router({
   }),
   webSocketStatus: publicProcedure.subscription(() => {
     return observable<{ status: number }>((emit) => {
+      // One straight away, so a client knows it is connected without waiting for the first tick
+      emit.next({ status: 200 });
       const timer = setInterval(() => {
         emit.next({ status: 200 });
       }, 1000);
@@ -130,6 +135,34 @@ const devicesRouter = router({
       OSC.setState(input.id, input.newState);
       return {};
     }),
+  /** The outstation firmware that came with this server, which outstations can be updated to */
+  firmware: publicProcedure.query(() => {
+    const firmware = getFirmware();
+    return firmware === null ? null : { version: firmware.version };
+  }),
+  updateFirmware: publicProcedure
+    .input(z.object({ id: z.number() }))
+    .mutation(({ input }) => {
+      const firmware = getFirmware();
+      if (firmware === null)
+        throw new Error("This server has no outstation firmware to install");
+      // The outstation fetches the firmware from this web server
+      const address = server.address() as AddressInfo | null;
+      if (address === null) throw new Error("Web server is not running");
+      OSC.requestUpdate(input.id, address.port, firmware.version);
+      return {};
+    }),
+  /** Ask an outstation to restart */
+  reboot: publicProcedure
+    .input(z.object({ id: z.number() }))
+    .mutation(({ input }) => {
+      OSC.requestReboot(input.id);
+      return {};
+    }),
+  /** Uptime, counters, crash log and so on, read from the outstation itself */
+  diagnostics: publicProcedure
+    .input(z.object({ id: z.number() }))
+    .mutation(({ input }) => getDeviceDiagnostics(input.id)),
   scanForDevices: publicProcedure.mutation(() => {
     // One broadcast packet per network - outstations not yet in the project reply
     return OSC.discover();
@@ -151,6 +184,17 @@ const handler = createHTTPHandler({
   },
 });
 export const server = createServer((req, res) => {
+  if (req.url?.startsWith("/firmware/")) {
+    // Outstations fetch firmware updates from here
+    const data = readFirmwareFile(req.url);
+    if (data === null) {
+      res.statusCode = 404;
+      return res.end("Not found");
+    }
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Length", data.length);
+    return res.end(data);
+  }
   if (req.url?.startsWith("/api")) {
     // Send for TRPC to handle
     const newReq = req;

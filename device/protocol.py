@@ -56,6 +56,19 @@ class Protocol:
         self._apply_state = apply_state
         self._ticks_ms = ticks_ms
         self._ticks_diff = ticks_diff
+        # Set this to a function(server_ip, http_port) to be told when a server asks for a firmware update
+        self.on_update_request = None
+        # Set this to a function() to be told when a server asks for a restart
+        self.on_reboot_request = None
+        # Counters since boot, for diagnosing a troublesome outstation or network
+        self.stats = {
+            "cuesApplied": 0,       # commands from the server that changed our state
+            "cuesRepeated": 0,      # copies of a command we had already applied (normal in small numbers: the server sends early repeats)
+            "localChanges": 0,      # state changes made here (buttons, go timing out)
+            "retransmits": 0,       # times a local change had to be sent again because the server had not acknowledged it
+            "pings": 0,
+            "ignoredMessages": 0,   # messages that were not understood
+        }
 
         self.state = STATE_ERROR
         self.version = 0        # bumped on every state change
@@ -103,6 +116,7 @@ class Protocol:
     Outstation changes its own state (button, timer)
     '''
     def local_change(self, new_state):
+        self.stats["localChanges"] += 1
         self._set(new_state)
         self._changed_at = self._ticks_ms()
         self._retry_index = 0
@@ -124,12 +138,19 @@ class Protocol:
             return
         self._retry_index += 1
         if self.server_alive():
+            self.stats["retransmits"] += 1
             self._send_status(self.server)
 
     '''
     A message has arrived. Returns True if it was understood.
     '''
     def on_message(self, address, args, src_ip):
+        understood = self._handle(address, args, src_ip)
+        if not understood:
+            self.stats["ignoredMessages"] += 1
+        return understood
+
+    def _handle(self, address, args, src_ip):
         for arg in args:
             if not _is_number(arg):
                 return False
@@ -137,6 +158,7 @@ class Protocol:
 
         if address == "/cueb/ping" and len(args) == 2:
             # (session, replyPort) - server heartbeat, always answered
+            self.stats["pings"] += 1
             self._heard_from(src_ip, args[1])
             self._send_status(self.server)
             return True
@@ -152,6 +174,9 @@ class Protocol:
                 self._set(new_state)
                 # The reply below tells the server both that the command landed and what the state now is, so no separate acknowledgement is needed
                 self.acked_version = self.version
+                self.stats["cuesApplied"] += 1
+            else:
+                self.stats["cuesRepeated"] += 1
             self._send_status(self.server)
             return True
 
@@ -166,6 +191,18 @@ class Protocol:
         if address == "/cueb/discover" and len(args) == 1:
             # (replyPort) - a server is scanning the network. Answer, but do not adopt it as our server
             self._send_status((src_ip, args[0]))
+            return True
+
+        if address == "/cueb/update" and len(args) == 1:
+            # (httpPort) - the server has firmware for us at http://<server>:<httpPort>/firmware/
+            if self.on_update_request is not None:
+                self.on_update_request(src_ip, args[0])
+            return True
+
+        if address == "/cueb/reboot" and len(args) == 1:
+            # (session) - the server wants us to restart
+            if self.on_reboot_request is not None:
+                self.on_reboot_request()
             return True
 
         return False

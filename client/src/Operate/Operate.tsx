@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Button, Grid, Stack, Avatar, Card, Text, Alert, Loader } from "@mantine/core";
-import { IconAlertTriangle, IconCheck, IconPlugConnectedX, IconSendOff } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCheck, IconDownload, IconPlugConnectedX, IconSendOff } from "@tabler/icons-react";
 import { notifications } from "@mantine/notifications";
 import { trpc, useServerConnected } from "../trpc/TRPCProvider";
 import { Device, DevicesList } from "../../../server/src/db/controllers/devices";
 import type { DeviceStatus, DeviceStatuses } from "../../../server/src/osc";
 import classes from "./Operate.module.css";
 import { Link } from "react-router-dom";
+import { firmwareUpdateAvailable } from "../Devices/Components/DeviceCard";
 
 const STATE_NAMES: { [state: number]: string } = {
   1: "Reset",
@@ -267,7 +268,10 @@ export const Operate = () => {
       console.error('[Devices status Subscription]', err);
     }
   });
+  const serverFirmware = trpc.devices.firmware.useQuery().data?.version ?? null;
+  const [updatePromptDismissed, setUpdatePromptDismissed] = useState(false);
   if (devices === false) return <Loader size="xl" type="dots" />;
+  const devicesToUpdate = devices.filter((device) => firmwareUpdateAvailable(deviceStatus[device.id], serverFirmware)).length;
   if (devices.length === 0)
     return <div>Setup your devices in the Devices tab</div>;
   return (
@@ -275,6 +279,11 @@ export const Operate = () => {
       {!connected ? (
         <Alert color="red" variant="filled" title="Disconnected from server" icon={<IconPlugConnectedX />} mb="md">
           Cues cannot be sent, and what is shown below may be out of date. Trying to reconnect...
+        </Alert>
+      ) : null}
+      {devicesToUpdate > 0 && !updatePromptDismissed ? (
+        <Alert color="yellow" title="Firmware update available" icon={<IconDownload />} mb="md" withCloseButton onClose={() => setUpdatePromptDismissed(true)}>
+          {devicesToUpdate === 1 ? "1 outstation has" : devicesToUpdate + " outstations have"} older firmware than this version of CueB ({serverFirmware}). Update from the <Link to="/devices">Devices</Link> page when you are not running a show.
         </Alert>
       ) : null}
       <Grid justify="center" columns={12} gutter="sm">

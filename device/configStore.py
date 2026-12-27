@@ -17,6 +17,10 @@ def getConfigStructureAndDefaults():
         "mainlogic-watchdog": {
             "default": "1",
             "name": "Watchdog - restart automatically if the device freezes (1 to enable, 0 to disable)"
+        },
+        "update-allow": {
+            "default": "1",
+            "name": "Allow the server to update this device's firmware over the network (1 to allow, 0 to refuse)"
         }
     }
 
