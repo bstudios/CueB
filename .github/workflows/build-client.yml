@@ -9,17 +9,18 @@ jobs:
     name: Generate Client Code
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
-    - uses: actions/setup-node@v3
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
       with:
-        node-version: 18
+        node-version: 20
         cache: npm
         cache-dependency-path: '**/package-lock.json'
     - name: Install client dependencies
-      run: npm install
+      run: npm ci
       working-directory: ./client
+    # The client is type checked against the server's code, which needs the server's packages but not Electron or its native modules
     - name: Install server dependencies
-      run: npm install
+      run: npm ci --ignore-scripts
       working-directory: ./server
     - run: npm run build
     - name: Archive production artifacts
@@ -27,3 +28,4 @@ jobs:
       with:
         name: client-dist
         path: ./client/dist/
+        if-no-files-found: error

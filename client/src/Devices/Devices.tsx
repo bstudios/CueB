@@ -7,11 +7,14 @@ import {
   Group,
   NumberInput,
   Loader,
+  Alert,
 } from "@mantine/core";
+import { IconDownload } from "@tabler/icons-react";
 import { useState } from "react";
-import { DeviceCard } from "./Components/DeviceCard";
+import { DeviceCard, firmwareUpdateAvailable, useUpdateFirmware } from "./Components/DeviceCard";
 import { trpc } from "../trpc/TRPCProvider";
 import { DevicesList } from "../../../server/src/db/controllers/devices";
+import type { DeviceStatuses } from "../../../server/src/osc";
 import { useDisclosure } from "@mantine/hooks";
 import { useForm } from "@mantine/form";
 import { notifications } from "@mantine/notifications";
@@ -82,9 +85,9 @@ export const ManualAddDeviceModal = () => {
 
 export const Devices = () => {
   const [devices, setDevices] = useState<DevicesList | false>(false);
+  const [deviceStatus, setDeviceStatus] = useState<DeviceStatuses>({});
   const scanForDevices = trpc.devices.scanForDevices.useMutation();
   const findDevices = () => scanForDevices.mutate();
-  console.log(scanForDevices.data);
 
   trpc.devices.sub.useSubscription(undefined, {
     onStarted() {
@@ -97,9 +100,38 @@ export const Devices = () => {
       console.error("[Devices Subscription]", err);
     },
   });
+  trpc.devices.subStatus.useSubscription(undefined, {
+    onData(data) {
+      setDeviceStatus(data);
+    },
+    onError(err) {
+      console.error("[Devices status Subscription]", err);
+    },
+  });
+  const serverFirmware = trpc.devices.firmware.useQuery().data?.version ?? null;
+  const updateFirmware = useUpdateFirmware();
   if (!devices) return <Loader size="xl" type="dots" />;
+  const devicesToUpdate = devices.filter((device) => firmwareUpdateAvailable(deviceStatus[device.id], serverFirmware));
+  // Only idle outstations can be updated, and ones already updating do not need asking again
+  const devicesReadyToUpdate = devicesToUpdate.filter((device) => deviceStatus[device.id]?.state === 1 && deviceStatus[device.id]?.update !== "updating");
   return (
     <>
+      {devicesToUpdate.length > 0 ? (
+        <Alert color="yellow" title="Firmware update available" icon={<IconDownload />} mb="lg">
+          {devicesToUpdate.length === 1 ? "1 outstation is" : devicesToUpdate.length + " outstations are"} not running version {serverFirmware}, the firmware that came with this version of CueB.
+          Updating takes about a minute for each outstation, during which it restarts and cannot receive cues - do not update during a show.
+          <br />
+          <Button
+            mt="sm"
+            color="yellow"
+            leftSection={<IconDownload size={16} />}
+            disabled={devicesReadyToUpdate.length === 0}
+            onClick={() => devicesReadyToUpdate.forEach((device) => updateFirmware.mutate({ id: device.id }))}
+          >
+            Update {devicesReadyToUpdate.length === devicesToUpdate.length ? "all" : devicesReadyToUpdate.length + " idle"}
+          </Button>
+        </Alert>
+      ) : null}
       <Title order={1}>Project Devices</Title>
       <Grid columns={12} my={"lg"}>
         {devices &&
@@ -107,7 +139,7 @@ export const Devices = () => {
             //.sort((a, b) => a.channel - b.channel)
             .map((device, i) => (
               <Grid.Col span={{ base: 12, sm: 6, md: 4, lg: 3, xl: 2 }} key={i}>
-                <DeviceCard device={device} />
+                <DeviceCard device={device} status={deviceStatus[device.id]} serverFirmware={serverFirmware} />
               </Grid.Col>
             ))}
       </Grid>
@@ -188,8 +220,11 @@ export const Devices = () => {
       ) : null}
       {scanForDevices.data && scanForDevices.data.length > 0 ? (
         <ul>
-          {scanForDevices.data.map((device, i) => (
-            <li key={i}>{device}</li>
+          {scanForDevices.data.map((device) => (
+            <li key={device.uid}>
+              {device.ip} (port {device.port}
+              {device.firmware ? ", version " + device.firmware : ""})
+            </li>
           ))}
         </ul>
       ) : null}

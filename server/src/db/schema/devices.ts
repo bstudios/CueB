@@ -8,6 +8,8 @@ export const devices = sqliteTable("devices", {
       autoIncrement: true,
     })
     .notNull(),
+  // The unique id the outstation reports. Learnt the first time it is heard from, and used from then on to follow it if its IP address changes
+  uid: text("devices.uid"),
   ip: text("devices.ip").notNull(),
   port: integer("devices.port").notNull(),
   name: text("devices.name"),

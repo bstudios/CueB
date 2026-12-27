@@ -6,10 +6,6 @@ def getConfigStructureAndDefaults():
             "default": "cueb",
             "name": "Device Name"
         },
-        "osc-sendport": {
-            "default": "53000",
-            "name": "OSC Send Port"
-        },
         "osc-recieveport": {
             "default": "53001",
             "name": "OSC Recieve Port"
@@ -17,6 +13,14 @@ def getConfigStructureAndDefaults():
         "mainlogic-autogreenoff": {
             "default": "3",
             "name": "Auto turn off green light after x seconds (0 to disable)"
+        },
+        "mainlogic-watchdog": {
+            "default": "1",
+            "name": "Watchdog - restart automatically if the device freezes (1 to enable, 0 to disable)"
+        },
+        "update-allow": {
+            "default": "1",
+            "name": "Allow the server to update this device's firmware over the network (1 to allow, 0 to refuse)"
         }
     }
 

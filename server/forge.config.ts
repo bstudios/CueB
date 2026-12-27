@@ -4,6 +4,9 @@ import { MakerZIP } from "@electron-forge/maker-zip";
 import { MakerDeb } from "@electron-forge/maker-deb";
 import { VitePlugin } from "@electron-forge/plugin-vite";
 import { PublisherGithub } from "@electron-forge/publisher-github";
+import { execFileSync } from "child_process";
+import fs from "fs";
+import path from "path";
 
 const config: ForgeConfig = {
   packagerConfig: {
@@ -14,6 +17,24 @@ const config: ForgeConfig = {
     executableName: "cueb-server",
   },
   rebuildConfig: {},
+  hooks: {
+    // The app is not signed with an Apple developer certificate. Apple silicon Macs refuse outright to run
+    // an app with no signature at all, so give it an "ad-hoc" one - enough for it to run once the person
+    // installing it has approved it (right click, Open).
+    postPackage: async (_forgeConfig, packageResult) => {
+      if (packageResult.platform !== "darwin") return;
+      for (const outputPath of packageResult.outputPaths) {
+        for (const name of fs.readdirSync(outputPath)) {
+          if (!name.endsWith(".app")) continue;
+          execFileSync(
+            "codesign",
+            ["--force", "--deep", "--sign", "-", path.join(outputPath, name)],
+            { stdio: "inherit" }
+          );
+        }
+      }
+    },
+  },
   makers: [
     //new MakerSquirrel({}),
     new MakerZIP({}, ["darwin", "win32"]),
