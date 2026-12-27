@@ -289,13 +289,23 @@ async def rebootAsync():
     reboot()
 
 LEDFlash(getLEDIdByName("RED-STATUS")) # Red flashing = no network
-try:
-    print("[NETWORK] Attempting DHCP connection")
-    nic.ifconfig('dhcp')
-except:
-    print("[NETWORK] No DHCP, rebooting in 10s")
-    time.sleep(10)
-    reboot()
+# Restarting is the normal answer to not getting an address. But while newly installed firmware is on trial a
+# restart puts the previous firmware back (see boot.py), and a network that is slow to come up says nothing
+# about the firmware - so on trial, keep trying here for a couple of minutes before giving up on it
+dhcpAttemptsLeft = 12 if updater.on_trial() else 1
+while True:
+    try:
+        print("[NETWORK] Attempting DHCP connection")
+        nic.ifconfig('dhcp')
+        break
+    except:
+        dhcpAttemptsLeft -= 1
+        if (dhcpAttemptsLeft <= 0):
+            print("[NETWORK] No DHCP, rebooting in 10s")
+            time.sleep(10)
+            reboot()
+        print("[NETWORK] No DHCP, trying again in 10s")
+        time.sleep(10)
 
 while not nic.isconnected():
     LEDFlash(getLEDIdByName("RED-STATUS")) # Red flashing = no network

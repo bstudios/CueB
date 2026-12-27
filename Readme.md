@@ -73,7 +73,7 @@ The Operate page has a column for each outstation, and a Master column.
 
 Every button on the Operate page (Standby, Preset, Go and Reset for each device, and Standby, Clear and Go for the master channel) can be given a key or key combination on the Setup page, so that a keyboard or programmable keypad can be laid out for the DSM. The key is shown on its button.
 
-- A key does exactly what clicking its button does. Holding a key down does not repeat it.
+- A key does exactly what clicking its button does. Holding a key down does not repeat it. A key does nothing while its button is not on screen or is disabled - for example Standby and Go for an outstation that is disconnected or in panic.
 - Hotkeys work while the Operate page is open and is the window being typed into - they are not picked up while another program or browser tab is in front. When that is the case, and any hotkeys are set, the Operate page shows a "Hotkeys are not working" warning until it is clicked on.
 - Keys are recorded by their position on the keyboard rather than the character they type, so they are unaffected by keyboard layout and caps lock, and the number pad is separate from the number row. F13 to F24 can be used, which suits a programmable keypad as nothing else uses them.
 - They are saved on the server (in the `hotkeys` table), so they are the same on every computer used to operate.
@@ -126,7 +126,7 @@ Each outstation has its own web page at its IP address (for example `http://192.
 | Setting                             | Default | Notes                                                                                   |
 | ----------------------------------- | ------- | --------------------------------------------------------------------------------------- |
 | Device Name                         | cueb    | Shown in CueB after "Sync Device"                                                       |
-| OSC Recieve Port                    | 53001   | The UDP port it listens on. "Scan Network" only finds outstations on the default        |
+| OSC Recieve Port                    | 53001   | The UDP port it listens on. "Scan Network" looks on the default, and on any port already used by an outstation in the project |
 | Auto turn off green light           | 3       | Seconds before the go light clears itself. 0 leaves it on until Reset                   |
 | Watchdog                            | 1       | Restart automatically if it freezes. 0 turns this off                                   |
 | Allow network firmware updates      | 1       | 0 makes it refuse firmware updates from a server                                        |
@@ -198,7 +198,7 @@ An outstation restarts itself if it stops running for 8 seconds, so that it cann
 | --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Outstation shows "Device Disconnected"                    | Its lights: red flashing means it has no network; amber flashing means it has a network but is not hearing a server. Then its IP address and port on the Devices page, and the server's firewall (UDP 53100) |
 | All outstations disconnected, but their web pages open     | The server's firewall is blocking UDP port 53100, or the outstations are running firmware older than 8.1.0                                                             |
-| "Scan Network" finds nothing                              | The outstation is on a different network to the server, has had its port changed, or is running firmware older than 8.1.0. Add it by IP address instead               |
+| "Scan Network" finds nothing                              | The outstation is on a different network to the server, has had its port changed to one no outstation in the project uses, or is running firmware older than 8.1.0. Add it by IP address instead               |
 | "Go not delivered" / "Standby not delivered"              | The outstation did not answer within 2 seconds. If it keeps happening, open its Diagnostics and look at the network between it and the server                          |
 | "Disconnected from server" in the browser                 | The CueB app has been closed or its computer is unreachable. The page reconnects by itself                                                                            |
 | Hotkeys do nothing                                        | The Operate page must be open and be the window being typed into - a "Hotkeys are not working" warning shows when it is not. Click on the page                        |
@@ -310,7 +310,7 @@ The servers do not talk to each other, so their device lists and hotkeys are set
 
 ### Finding outstations
 
-"Scan Network" sends one `/cueb/discover` to the broadcast address of each network the server is connected to (on port 53001). Every outstation that hears it replies directly to the server with its `/cueb/status`.
+"Scan Network" sends one `/cueb/discover` to the broadcast address of each network the server is connected to, on port 53001 and on any other port that an outstation already in the project uses. Every outstation that hears it replies directly to the server with its `/cueb/status`.
 
 ## Development
 

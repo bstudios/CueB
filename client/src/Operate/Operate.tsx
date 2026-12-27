@@ -302,14 +302,14 @@ export const Operate = () => {
   const pageHasFocus = usePageHasFocus();
   const setState = useSetState();
   // The key handler is attached once, and reads whatever is current from here
-  const latest = useRef({ hotkeys, connected, devicesInMasterChannel, mutate: setState.mutate });
-  latest.current = { hotkeys, connected, devicesInMasterChannel, mutate: setState.mutate };
+  const latest = useRef({ hotkeys, connected, devices, deviceStatus, devicesInMasterChannel, mutate: setState.mutate });
+  latest.current = { hotkeys, connected, devices, deviceStatus, devicesInMasterChannel, mutate: setState.mutate };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isTyping(event)) return;
       const key = keyFromEvent(event);
       if (key === null) return;
-      const { hotkeys, connected, devicesInMasterChannel, mutate } = latest.current;
+      const { hotkeys, connected, devices, deviceStatus, devicesInMasterChannel, mutate } = latest.current;
       const hotkey = hotkeys.find((entry) => entry.key === key);
       if (!hotkey) return;
       // The key is ours: stop the browser doing anything else with it (scrolling, reloading, pressing whichever button was last clicked)
@@ -317,18 +317,25 @@ export const Operate = () => {
       // A held key must not fire again and again, and nothing can be sent while disconnected
       if (event.repeat || !connected) return;
       const device = hotkey.device;
+      // A key only works while its button is on screen and enabled, so that it can never do something a click could not.
+      // The column of a hidden device is not shown at all, an offline outstation has no buttons, and one in panic or identify has only Reset
+      const shown = device !== null && devices !== false && devices.some((entry) => entry.id === device && entry.hidden === false);
+      const status = device !== null ? deviceStatus[device] : undefined;
+      const state = status ? status.state : false;
+      const cueButtonsShown = shown && state !== false && state !== 6 && state !== 7;
+      const resetEnabled = shown && state !== false && !(state === 1 && status?.pending === null);
       switch (hotkey.action) {
         case "standby":
-          if (device !== null) mutate({ id: device, newState: 2 });
+          if (device !== null && cueButtonsShown) mutate({ id: device, newState: 2 });
           break;
         case "go":
-          if (device !== null) mutate({ id: device, newState: 5 });
+          if (device !== null && cueButtonsShown) mutate({ id: device, newState: 5 });
           break;
         case "reset":
-          if (device !== null) mutate({ id: device, newState: 1 });
+          if (device !== null && resetEnabled) mutate({ id: device, newState: 1 });
           break;
         case "preset":
-          if (device !== null) setDevicesInMasterChannel((current) => (current.includes(device) ? current.filter((id) => id !== device) : [...current, device]));
+          if (device !== null && cueButtonsShown) setDevicesInMasterChannel((current) => (current.includes(device) ? current.filter((id) => id !== device) : [...current, device]));
           break;
         case "masterStandby":
           devicesInMasterChannel.forEach((id) => mutate({ id, newState: 2 }));

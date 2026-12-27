@@ -10,7 +10,6 @@ Like protocol.py this has no hardware dependencies, so it is tested on a desktop
 '''
 import os
 import json
-import socket
 import hashlib
 import binascii
 try:
@@ -24,6 +23,8 @@ STAGE = "update"
 BACKUP = "backup"
 MAX_MANIFEST_SIZE = 16384
 MAX_FILES = 100
+# How long to wait for the server at each step of a download
+IO_TIMEOUT_S = 4
 # Files an update is never allowed to write: the part that can undo an update, and everything specific to this one board
 PROTECTED = ("boot.py", "config.json", "device.json", "crash.log", MARKER, RESULT)
 ALLOWED_CHARACTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/"
@@ -82,26 +83,32 @@ def is_safe_path(path):
     return True
 
 
+async def _within(awaitable, what):
+    # Give up on a step that the server has not answered in time
+    try:
+        return await asyncio.wait_for(awaitable, IO_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        raise UpdateError("Timed out %s" % what)
+
+
 async def http_get(host, port, path, on_chunk, max_size):
     '''
     Fetch http://host:port/path, passing the body to on_chunk a piece at a time. Returns the size of the body.
-    The socket calls block, but only briefly on a local network, and control is handed back between chunks so
-    the rest of the outstation (including the watchdog) keeps running.
+    Nothing here blocks: while it waits for the server (to connect, or for the next piece) the rest of the
+    outstation keeps running, so cues and pings are still answered and the watchdog is still fed.
     '''
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    reader, writer = await _within(asyncio.open_connection(host, port), "connecting to the server")
     try:
-        sock.settimeout(4)
-        sock.connect(socket.getaddrinfo(host, port)[0][-1])
-        sock.send(("GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" % (path, host)).encode())
+        writer.write(("GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" % (path, host)).encode())
+        await _within(writer.drain(), "asking for %s" % path)
         header = b""
         while b"\r\n\r\n" not in header:
-            chunk = sock.recv(256)
+            chunk = await _within(reader.read(256), "reading %s" % path)
             if not chunk:
                 raise UpdateError("Connection closed while reading %s" % path)
             header += chunk
             if len(header) > 4096:
                 raise UpdateError("Response header too long for %s" % path)
-            await asyncio.sleep(0)
         end = header.index(b"\r\n\r\n")
         status_line = header[:header.index(b"\r\n")].split(b" ")
         if len(status_line) < 2 or status_line[1] != b"200":
@@ -116,11 +123,15 @@ async def http_get(host, port, path, on_chunk, max_size):
                     raise UpdateError("%s is larger than expected" % path)
                 on_chunk(body)
                 await asyncio.sleep(0)
-            body = sock.recv(512)
+            body = await _within(reader.read(512), "reading %s" % path)
             if not body:
                 return size
     finally:
-        sock.close()
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
 
 
 async def stage(host, port, current_version):

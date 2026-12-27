@@ -183,6 +183,18 @@ export class OutstationManager extends EventEmitter {
   }
 
   addDevice(id: number, ip: string, port: number, uid: string | null = null) {
+    const existing = this.devices.get(id);
+    if (
+      existing &&
+      existing.ip === ip &&
+      existing.port === port &&
+      (uid === null || existing.uid === null || existing.uid === uid)
+    ) {
+      // Nothing about where it is has changed, so keep what is known about it (its state, a cue that is
+      // on its way, a firmware update in progress) rather than starting again from offline
+      if (uid !== null) existing.uid = uid;
+      return;
+    }
     this.removeDevice(id);
     this.devices.set(id, {
       id,
@@ -244,10 +256,13 @@ export class OutstationManager extends EventEmitter {
     if (device.cue?.state === state) return;
 
     const alreadyThere =
+      // While another cue is on its way the last reported state says nothing about where the outstation
+      // will end up, so the new cue is always sent - otherwise a Reset pressed to cancel it would be lost
+      device.cue === null &&
       // Asking for standby when it is already showing must not un-acknowledge it
-      (state === 2 && (device.state === 2 || device.state === 3)) ||
-      // Go is the exception: sending it again re-fires it (restarting the auto off timer)
-      (state === device.state && state !== 5);
+      ((state === 2 && (device.state === 2 || device.state === 3)) ||
+        // Go is the exception: sending it again re-fires it (restarting the auto off timer)
+        (state === device.state && state !== 5));
 
     this.clearCue(device);
     clearTimeout(device.failedTimer);
@@ -334,8 +349,12 @@ export class OutstationManager extends EventEmitter {
     if (this.discovered === null) {
       this.discovered = new Map();
       const message = encodeOsc("/cueb/discover", [this.port]);
+      // Outstations only hear the scan on the port they listen on, so as well as the default try every
+      // port that an outstation in the project has been moved to
+      const ports = new Set([this.defaultDevicePort]);
+      for (const device of this.devices.values()) ports.add(device.port);
       for (const address of getBroadcastAddresses()) {
-        this.transport?.send(message, this.defaultDevicePort, address);
+        for (const port of ports) this.transport?.send(message, port, address);
       }
     }
     const discovered = this.discovered;
